@@ -83,6 +83,7 @@ char cacertFile[CERT_MAX_LEN+1] = "\0";
 char keyFile[KEY_MAX_LEN+1] = "\0";
 char keyStoreFolder[CERT_MAX_LEN+1]       = "\0";
 static unsigned short  sslsServerPort     = 0;
+static int retainSession = 0;
 
 char *getFullPath(const char *directory, const char *name, char **ppFull)
 {
@@ -120,6 +121,7 @@ printUsage(char *program)
     (void) printf("    --ssl_certpath <path_to_files>      directory path to the cert files\n");
     (void) printf("    --ssl_server_cert <cert_name>       name of the server cert \n");
     (void) printf("    --ssl_server_keyblob <blob_name>    name of the server keyblob\n");
+    (void) printf("    --ssl_session_mode <copy|retain>    Session callback ownership mode\n");
 #if (defined(__ENABLE_DIGICERT_SSL_MUTUAL_AUTH_SUPPORT__) || defined(__ENABLE_DIGICERT_TLS13_POST_HANDSHAKE_AUTH__))
     (void) printf("    --ssl_ca_cert <cert_name>           name of the CA cert \n");
 #endif
@@ -222,6 +224,7 @@ int processArguments(int argc, char **argv)
                 {"ssl_server_cert",    required_argument, 0, 'c'},
                 {"ssl_server_keyblob", required_argument, 0, 'k'},
                 {"ssl_certpath",       required_argument, 0, 'f'},
+                {"ssl_session_mode",   required_argument, 0, 'e'},
 #if (defined(__ENABLE_DIGICERT_TAP__))
             {"tap_config_file",        required_argument, 0, 't'},
             {"tap_keysource",          required_argument, 0, 'm'},
@@ -282,6 +285,14 @@ int processArguments(int argc, char **argv)
             case 'k':
                 keyfilePresent = 1;
                 strncpy(keyFile, optarg, KEY_MAX_LEN);
+                break;
+            case 'e':
+                if (0 == strcmp(optarg, "retain"))
+                    retainSession = 1;
+                else if (0 == strcmp(optarg, "copy"))
+                    retainSession = 0;
+                else
+                    return 1;
                 break;
 #if (defined(__ENABLE_DIGICERT_TAP__))
             case 't':
@@ -544,6 +555,8 @@ void free_session_list()
     SSL_SESSION *pSessList = pSessionListHeader;
     SSL_SESSION *pSessFree = NULL;
 
+    pSessionListHeader = NULL;
+
     while ( NULL != pSessList )
     {
         pSessFree = pSessList;
@@ -637,6 +650,7 @@ static void del_session_cb(SSL_CTX *pCtx, SSL_SESSION *pSession)
                 pSessionListHeader = pSessList->next;
             }
             SSL_SESSION_free(pSessList);
+            return;
         }
 
         pPrevSessNode = pSessList;
@@ -655,8 +669,12 @@ static int new_session_cb(SSL *s, SSL_SESSION *pSess)
     bio_c_out  = BIO_new_fp(stdout, BIO_NOCLOSE);
 
     /* SSL_SESSION_get0_ticket(SSL_get_session(ssl), &pPskticket, &pskTicketLen); */
-    pNewSessNode = (SSL_SESSION *)SSL_SESSION_dup(pSess);
-
+    pNewSessNode = retainSession ? pSess : (SSL_SESSION *)SSL_SESSION_dup(pSess);
+    if (NULL == pNewSessNode)
+    {
+        BIO_free(bio_c_out);
+        return 0;
+    }
     /* Add a new node to the bottom of a list */
     while ( (NULL != pSessList ) && (NULL != pSessList->next))
     {
@@ -675,7 +693,8 @@ static int new_session_cb(SSL *s, SSL_SESSION *pSess)
     BIO_printf(bio_c_out, "---\n New Session Ticket generated :\n" );
     if (bio_c_out)
         BIO_free(bio_c_out);
-    return 1;
+    /* Keep the copy. Return 0 lets the library free the original; return 1 makes us responsible for it. */
+    return retainSession;
 
 }
 #endif
@@ -938,7 +957,8 @@ int main(int argc, char *argv[])
 
 #if ( defined( __ENABLE_DIGICERT_TLS13_PSK__ ) || defined( __ENABLE_DIGICERT_TLS13_0RTT__ ) )
     SSL_CTX_sess_set_new_cb(ctx, new_session_cb);
-    SSL_CTX_set_session_cache_mode(ctx,  SSL_SESS_CACHE_NO_INTERNAL_LOOKUP | SSL_SESS_CACHE_SERVER);
+    SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_NO_INTERNAL_LOOKUP | SSL_SESS_CACHE_SERVER |
+                                   (retainSession ? SSL_SESS_CACHE_NO_INTERNAL_STORE : 0));
     SSL_CTX_sess_set_get_cb(ctx, get_session_cb);
     SSL_CTX_sess_set_remove_cb(ctx, del_session_cb);
 #endif
@@ -972,6 +992,8 @@ int main(int argc, char *argv[])
     {
 
 NEWCONNECT:
+    X509_free(cert);
+    cert = NULL;
         printf("\n waiting for new connection ... \n");
         len = sizeof(server_addr);
         client = accept(fd, (struct sockaddr*)&server_addr, &len);

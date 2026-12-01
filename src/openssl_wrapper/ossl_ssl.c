@@ -20658,6 +20658,14 @@ void SSL_set_psk_use_session_callback(SSL *pSSL, SSL_psk_use_session_cb_func ptr
     }
 }
 
+/* ssl_session_dup() leaves ex_data empty, so carry the application's
+ * SSL_SESSION ex_data over to the session.
+ */
+static int OSSL_copy_session_ex_data(SSL_SESSION *pDest, SSL_SESSION *pSrc)
+{
+    return CRYPTO_dup_ex_data(CRYPTO_EX_INDEX_SSL_SESSION, &pDest->ex_data, &pSrc->ex_data);
+}
+
 static sbyte4 OSSL_set_psk_save_session_callback(sbyte4 connectionInstance,
                                                   sbyte* pServerInfo, ubyte4 serverInfoLen,
                                                   void *userData, ubyte *pPskData, ubyte4 pskDataLen)
@@ -20691,7 +20699,24 @@ static sbyte4 OSSL_set_psk_save_session_callback(sbyte4 connectionInstance,
         goto exit;
     }
 
-    pSess = (SSL_SESSION *) pS->session;
+    /* Copy before adding a ticket so an already-cached session stays unchanged. */
+    pSess = ssl_session_dup(pS->session, 0);
+    if (NULL == pSess)
+    {
+        status = ERR_MEM_ALLOC_FAIL;
+        goto exit;
+    }
+    /* The copy starts with empty ex_data; carry over what the application
+     * attached to the connection's current SSL_SESSION object.
+     */
+    if (!OSSL_copy_session_ex_data(pSess, pS->session))
+    {
+        SSL_SESSION_free(pSess);
+        status = ERR_MEM_ALLOC_FAIL;
+        goto exit;
+    }
+    SSL_SESSION_free(pS->session); /* ref count of the old session is decremented */
+    pS->session = pSess;
 
     /* Copy PSK */
     if (NULL != pSess->ext.tick)
@@ -20762,9 +20787,16 @@ static sbyte4 OSSL_set_psk_save_session_callback(sbyte4 connectionInstance,
     /*
      * Add the session to the external cache.
      */
-    if (pS->ssl_ctx->new_session_cb != NULL)
+    /* The callback receives an extra session reference. A nonzero return transfers
+     * ownership to the callback, which must eventually call SSL_SESSION_free();
+     * a zero return means this code releases the reference below.
+     */
+    if ((pS->ssl_ctx->new_session_cb != NULL) && (NULL != SSL_SESSION_reference(pSess)))
     {
-        pS->ssl_ctx->new_session_cb(pSSL, pSess);
+        if (!pS->ssl_ctx->new_session_cb(pSSL, pSess))
+        {
+            SSL_SESSION_free(pSess);
+        }
     }
 
 exit:
@@ -20815,7 +20847,7 @@ static sbyte4 OSSL_set_server_psk_save_session_callback(sbyte4 connectionInstanc
     SSL *pS = pSSL;
 #endif
 
-    if ((NULL == pSSL) || (NULL == pIdentityPSK))
+    if ((NULL == pSSL) || (NULL == pS->session) || (NULL == pIdentityPSK))
     {
          status = ERR_NULL_POINTER;
          goto exit;
@@ -20832,7 +20864,24 @@ static sbyte4 OSSL_set_server_psk_save_session_callback(sbyte4 connectionInstanc
         goto exit;
     }
 
-    pSess = (SSL_SESSION *)pS->session;
+    /* Copy before adding a ticket so an already-cached session stays unchanged. */
+    pSess = ssl_session_dup(pS->session, 0);
+    if (NULL == pSess)
+    {
+        status = ERR_MEM_ALLOC_FAIL;
+        goto exit;
+    }
+    /* The copy starts with empty ex_data; carry over what the application
+     * attached to the connection's current SSL_SESSION object.
+     */
+    if (!OSSL_copy_session_ex_data(pSess, pS->session))
+    {
+        SSL_SESSION_free(pSess);
+        status = ERR_MEM_ALLOC_FAIL;
+        goto exit;
+    }
+    SSL_SESSION_free(pS->session);
+    pS->session = pSess;
 
     /* Copy PSK */
     pSess->ext.tick = OSSL_MALLOC(pPsk->pskTLS13Length);
@@ -20858,6 +20907,12 @@ static sbyte4 OSSL_set_server_psk_save_session_callback(sbyte4 connectionInstanc
 
     if ((pServerName != NULL) && (serverNameLen != 0))
     {
+        /* Discard the copied hostname before storing this ticket's name. */
+        if (NULL != pSess->ext.hostname)
+        {
+            OSSL_FREE(pSess->ext.hostname);
+        }
+
         pSess->ext.hostname = OSSL_MALLOC(serverNameLen + 1);
         if (NULL == pSess->ext.hostname)
         {
@@ -20882,39 +20937,31 @@ static sbyte4 OSSL_set_server_psk_save_session_callback(sbyte4 connectionInstanc
         pSess->master_key_length = pPsk->pskTLS13Length;
     }
 
+    /* Discard the copied ALPN before storing this ticket's selection. */
+    if (NULL != pSess->ext.alpn_selected)
+    {
+        OPENSSL_free(pSess->ext.alpn_selected);
+    }
+
     pSess->ext.alpn_selected     = OPENSSL_memdup(pPsk->selectedALPN, SSL_ALPN_MAX_SIZE);
     pSess->ext.alpn_selected_len = SSL_ALPN_MAX_SIZE;
 
     /*
      * Add the session to the external cache.
      */
-    if (pS->ssl_ctx->new_session_cb != NULL)
+    /* The callback receives an extra session reference. A nonzero return transfers
+     * ownership to the callback, which must eventually call SSL_SESSION_free();
+     * a zero return means this code releases the reference below.
+     */
+    if ((pS->ssl_ctx->new_session_cb != NULL) && (NULL != SSL_SESSION_reference(pSess)))
     {
-        pS->ssl_ctx->new_session_cb(pSSL, pSess);
+        if (!pS->ssl_ctx->new_session_cb(pSSL, pSess))
+        {
+            SSL_SESSION_free(pSess);
+        }
     }
 
 exit:
-    if (pSess != NULL)
-    {
-        if ((pServerName != NULL) && (serverNameLen != 0) && (NULL != pSess->ext.hostname))
-        {
-            OSSL_FREE(pSess->ext.hostname);
-            pSess->ext.hostname = NULL;
-        }
-
-        if (NULL != pPsk)
-        {
-            OPENSSL_free(pSess->ext.alpn_selected);
-            pSess->ext.alpn_selected = NULL;
-        }
-
-        if (NULL != pSess->ext.tick)
-        {
-            OSSL_FREE(pSess->ext.tick);
-            pSess->ext.tick = NULL;
-        }
-    }
-
     if (NULL != pPsk)
     {
         NSSL_CHK_CALL(freePsk, (OSSL_tls13PSK **) &pPsk);
@@ -26784,6 +26831,9 @@ SSL_free(SSL *s)
     }
 
     CRYPTO_free_ex_data(CRYPTO_EX_INDEX_SSL, s, &pS->ex_data);
+#if defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+    CRYPTO_free_ex_data(CRYPTO_EX_INDEX_SSL, s, &pS->orig_s.ssl.ex_data);
+#endif
 
     if (NULL != pS->pHoldingBuf)
     {
