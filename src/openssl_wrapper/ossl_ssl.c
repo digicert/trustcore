@@ -26803,28 +26803,6 @@ SSL_free(SSL *s)
     if (NULL != pS->client_CA)
         sk_X509_NAME_pop_free(pS->client_CA, X509_NAME_free);
 
-    if (NULL != pS->session)
-    {
-#if defined (__ENABLE_DIGICERT_OPENSSL_LIB_1_1_0__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
-        if (NULL != pS->session->peer_chain)
-        {
-            sk_X509_pop_free(pS->session->peer_chain, X509_free);
-            pS->session->peer_chain = NULL;
-        }
-#else
-        if (NULL != pS->session->sess_cert)
-        {
-            if (NULL != pS->session->sess_cert->cert_chain)
-            {
-                sk_X509_pop_free(pS->session->sess_cert->cert_chain, X509_free);
-                pS->session->sess_cert->cert_chain = NULL;
-            }
-            OSSL_FREE(pS->session->sess_cert);
-            pS->session->sess_cert = NULL;
-        }
-#endif
-    }
-
     if (NULL != pS->orig_s.param)
     {
         X509_VERIFY_PARAM_free(pS->orig_s.param);
@@ -26832,7 +26810,7 @@ SSL_free(SSL *s)
 
     CRYPTO_free_ex_data(CRYPTO_EX_INDEX_SSL, s, &pS->ex_data);
 #if defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
-    CRYPTO_free_ex_data(CRYPTO_EX_INDEX_SSL, s, &pS->orig_s.ssl.ex_data);
+    CRYPTO_free_ex_data(CRYPTO_EX_INDEX_SSL, &pS->orig_s.ssl, &pS->orig_s.ssl.ex_data);
 #endif
 
     if (NULL != pS->pHoldingBuf)
