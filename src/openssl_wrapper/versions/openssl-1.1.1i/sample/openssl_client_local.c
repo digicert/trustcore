@@ -125,6 +125,7 @@ char dhParamsSet = 0;
 char dhParamsFile[FILE_MAX_LEN+1] = "\0";
 char resumeType = RESUME_NONE;
 char resumeByBuffer = 0;
+static int retainSession = 0;
 
 char *getFullPath(const char *directory, const char *name, char **ppFull)
 {
@@ -162,6 +163,7 @@ printUsage(char *program)
     (void) printf("    --ssl_certpath <path_to_files>      directory path to the cert files\n");
     (void) printf("    --ssl_ca_cert <cert_name>           name of the CA cert \n");
     (void) printf("    --ssl_testrun <test choice>         Test choice: all or default or psk or 0rtt or keyupdate or posthandshake or rehandshake \n");
+    (void) printf("    --ssl_session_mode <copy|retain>    Session callback ownership mode\n");
 #if (defined(__ENABLE_DIGICERT_SSL_MUTUAL_AUTH_SUPPORT__) || defined(__ENABLE_DIGICERT_TLS13_POST_HANDSHAKE_AUTH__))
     (void) printf("    --ssl_client_cert <cert_name>       name of the client cert \n");
     (void) printf("    --ssl_client_keyblob <blob_name>    name of the client keyblob\n");
@@ -249,6 +251,7 @@ int processArguments(int argc, char **argv)
                 {"ssl_client_keyblob",   required_argument, 0, 'k'},
                 {"ssl_certpath",         required_argument, 0, 'f'},
                 {"ssl_testrun",          required_argument, 0, 't'},
+                {"ssl_session_mode",     required_argument, 0, 'e'},
                 {"ssl_resume_by_id",     no_argument,       0, 'i'},
 #ifdef __ENABLE_DIGICERT_SSL_SESSION_TICKET_RFC_5077__
                 {"ssl_resume_by_ticket", no_argument,       0, 'u'},
@@ -287,6 +290,14 @@ int processArguments(int argc, char **argv)
                 break;
             case 't':
                 strncpy(testChoiceStr, optarg, CERT_MAX_LEN);
+                break;
+            case 'e':
+                if (0 == strcmp(optarg, "retain"))
+                    retainSession = 1;
+                else if (0 == strcmp(optarg, "copy"))
+                    retainSession = 0;
+                else
+                    return 1;
                 break;
 #if (defined(__ENABLE_DIGICERT_SSL_MUTUAL_AUTH_SUPPORT__) || defined(__ENABLE_DIGICERT_TLS13_POST_HANDSHAKE_AUTH__))
             case 'c':
@@ -624,7 +635,12 @@ static int new_session_cb(SSL *s, SSL_SESSION *pSess)
     bio_c_out  = BIO_new_fp(stdout, BIO_NOCLOSE);
 
     /* SSL_SESSION_get0_ticket(SSL_get_session(ssl), &pPskticket, &pskTicketLen); */
-    pNewSessNode = (SSL_SESSION *)SSL_SESSION_dup(pSess);
+    pNewSessNode = retainSession ? pSess : (SSL_SESSION *)SSL_SESSION_dup(pSess);
+    if (NULL == pNewSessNode)
+    {
+        BIO_free(bio_c_out);
+        return 0;
+    }
 
     /* Add a new node to the bottom of a list */
     while ( (NULL != pSessList ) && (NULL != pSessList->next))
@@ -645,7 +661,8 @@ static int new_session_cb(SSL *s, SSL_SESSION *pSess)
     BIO_printf(bio_c_out, "---\n New Session Ticket is arrived :\n" );
     if (bio_c_out)
         BIO_free(bio_c_out);
-    return 1;
+    /* Keep the copy. Return 0 lets the library free the original; return 1 makes us responsible for it. */
+    return retainSession;
 }
 #endif
 
