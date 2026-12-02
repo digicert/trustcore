@@ -265,6 +265,7 @@ static int digiprov_pqc_export(void *keydata, int selection, OSSL_CALLBACK *para
     ubyte4 priLen = 0;
     ubyte *pPub = NULL;
     ubyte4 pubLen = 0;
+    const char *privateParam = OSSL_PKEY_PARAM_PRIV_KEY;
     int ret = 0;
 
     if (!digiprov_is_running())
@@ -285,7 +286,11 @@ static int digiprov_pqc_export(void *keydata, int selection, OSSL_CALLBACK *para
             if (OK != status)
                 goto exit;
 
-            if (!ossl_param_build_set_octet_string(tmpl, params, OSSL_PKEY_PARAM_PRIV_KEY, (unsigned char *) pPri, (size_t) priLen))
+            if (pKey->cid == cid_PQC_MLDSA_44 || pKey->cid == cid_PQC_MLDSA_65 ||
+                pKey->cid == cid_PQC_MLDSA_87)
+                privateParam = OSSL_PKEY_PARAM_ML_DSA_SEED;
+
+            if (!ossl_param_build_set_octet_string(tmpl, params, privateParam, (unsigned char *) pPri, (size_t) priLen))
                 goto exit;
         }
 
@@ -329,6 +334,7 @@ static const OSSL_PARAM PQC_KEY_TYPES[] =
 {
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, NULL, 0),
     OSSL_PARAM_END
 };
 

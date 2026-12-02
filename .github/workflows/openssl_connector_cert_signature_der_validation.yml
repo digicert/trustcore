@@ -1,0 +1,212 @@
+name: "OpenSSL Connector: Certificate Signature & DER Validation"
+
+# Guards against DTM-17103-class regressions: generates fresh self-signed
+# certs for RSA, ECDSA, and ML-DSA on every run (instead of reusing static
+# keystore fixtures), then loads each one back into the NanoSSL openssl_server
+# sample. Any cert whose signature gets rejected at load time fails the job.
+
+on:
+  workflow_dispatch: {}
+
+  push:
+    paths:
+      - '.github/workflows/openssl_connector_cert_signature_der_validation.yml'
+
+  schedule:
+    - cron: '0 3 * * *'  #8:30 AM IST
+
+permissions:
+  contents: read
+
+jobs:
+  cert-gen-and-load-check:
+    name: "Generate Certs & Validate Signatures"
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+
+      - name: Prepare thirdparty directory
+        run: |
+          mkdir -p thirdparty
+
+      - name: Download OpenSSL 3.5.0
+        run: |
+          wget https://github.com/openssl/openssl/releases/download/openssl-3.5.0/openssl-3.5.0.tar.gz
+          tar -xzf openssl-3.5.0.tar.gz -C thirdparty/
+
+      - name: Apply DigiCert provider patch
+        run: |
+          cd scripts/openssl
+          ./apply-patch.sh openssl-3.5.0
+
+      - name: Build OpenSSL Connector
+        run: |
+          ./scripts/nanossl/openssl_connector/build_openssl_connector_cap.sh --gdb --debug --rsa1024 --rsa_8k --sha1 --enable_ecp192 --enable_3des --ocsp --dsa --openssl_load_algos --rehandshake --srp --version-logging --openssl_3_5_0
+
+      - name: Build openssl CLI (not built by the connector script)
+        run: |
+          cd thirdparty/openssl-3.5.0
+          make apps/openssl -j$(nproc)
+
+      - name: Build openssl_server sample
+        run: |
+          cd thirdparty/openssl-3.5.0/sample
+          export LD_LIBRARY_PATH="${GITHUB_WORKSPACE}/thirdparty/openssl-3.5.0:${GITHUB_WORKSPACE}/lib"
+          make openssl_server
+
+      - name: Verify required binaries exist
+        run: |
+          OPENSSL_DIR="${GITHUB_WORKSPACE}/thirdparty/openssl-3.5.0"
+          test -x "$OPENSSL_DIR/apps/openssl" && echo "OK: apps/openssl exists and is executable" || { echo "::error::apps/openssl is missing or not executable"; exit 1; }
+          test -x "$OPENSSL_DIR/sample/openssl_server" && echo "OK: sample/openssl_server exists and is executable" || { echo "::error::sample/openssl_server is missing or not executable"; exit 1; }
+
+      - name: Generate certs and load-test against openssl_server
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          export OPENSSL_DIR="${GITHUB_WORKSPACE}/thirdparty/openssl-3.5.0"
+          export LD_LIBRARY_PATH="$OPENSSL_DIR:${GITHUB_WORKSPACE}/lib:${LD_LIBRARY_PATH:-}"
+          export OPENSSL="$OPENSSL_DIR/apps/openssl"
+          export OPENSSL_CONF=/dev/null
+
+          CERT_DIR=$(mktemp -d)
+          trap 'rm -rf -- "$CERT_DIR"' EXIT
+
+          LOG_FILE="${GITHUB_WORKSPACE}/cert_load_test_full.log"
+
+          TRIALS=20
+          FAIL_COUNT=0
+          declare -a FAILED_ALGOS=()
+
+          generate_and_load() {
+            local algo_label="$1"
+            local newkey_arg="$2"
+            local algo_fail=0
+            local port out server_status
+            local -a newkey_args
+            read -r -a newkey_args <<< "$newkey_arg"
+
+            echo "::group::${algo_label}: generating $TRIALS certs"
+            for i in $(seq 1 "$TRIALS"); do
+              if ! "$OPENSSL" req -x509 -newkey "${newkey_args[@]}" \
+                -nodes -keyout "$CERT_DIR/k_${algo_label}_$i.pem" -out "$CERT_DIR/c_${algo_label}_$i.pem" \
+                -subj "/CN=test$i" -days 1 \
+                -addext "basicConstraints=critical,CA:TRUE" \
+                -addext "keyUsage=critical,digitalSignature,keyCertSign,cRLSign" 2>&1 | tee -a "$LOG_FILE"; then
+                echo "${algo_label} trial $i: KEYGEN/CERT GENERATION FAILED"
+                rm -f -- "$CERT_DIR/c_${algo_label}_$i.pem" "$CERT_DIR/k_${algo_label}_$i.pem"
+                algo_fail=$((algo_fail+1))
+                continue
+              fi
+
+              if [ ! -s "$CERT_DIR/c_${algo_label}_$i.pem" ] || [ ! -s "$CERT_DIR/k_${algo_label}_$i.pem" ]; then
+                echo "${algo_label} trial $i: KEYGEN/CERT GENERATION FAILED"
+                algo_fail=$((algo_fail+1))
+                continue
+              fi
+              echo "${algo_label} trial $i: cert generated"
+            done
+            echo "::endgroup::"
+
+            echo "::group::${algo_label}: load-testing $TRIALS certs against openssl_server"
+            cd "${GITHUB_WORKSPACE}/thirdparty/openssl-3.5.0/sample"
+            for i in $(seq 1 "$TRIALS"); do
+              [ -s "$CERT_DIR/c_${algo_label}_$i.pem" ] || continue
+              port=$((19000 + RANDOM % 10000))
+              echo "${algo_label} trial $i: starting openssl_server on port $port..."
+              server_status=0
+              out=$(timeout 3 stdbuf -o0 -e0 ./openssl_server --ssl_port "$port" --ssl_certpath "$CERT_DIR" \
+                --ssl_server_cert "c_${algo_label}_$i.pem" --ssl_server_keyblob "k_${algo_label}_$i.pem" 2>&1) || server_status=$?
+
+              {
+                echo "=== ${algo_label} trial $i (port $port) ==="
+                echo "Server exit status: $server_status"
+                echo "$out"
+                echo
+              } >> "$LOG_FILE"
+
+                if [[ "$server_status" -ne 124 ]] ||
+                  ! grep -Fq 'waiting for new connection' <<< "$out" ||
+                  grep -Eq 'SSL_CTX_use_certificate_file\(\) failed|SSL_CTX_use_PrivateKey_file\(\) failed' <<< "$out"; then
+                echo "${algo_label} trial $i: REJECTED"
+                echo "$out"
+                algo_fail=$((algo_fail+1))
+              else
+                echo "${algo_label} trial $i: LOADED_OK"
+                echo "$out"
+              fi
+            done
+            echo "::endgroup::"
+
+            if [ "$algo_fail" -gt 0 ]; then
+              echo "::error::${algo_label}: $algo_fail/$TRIALS trials failed"
+              FAILED_ALGOS+=("${algo_label} ($algo_fail/$TRIALS failed)")
+              FAIL_COUNT=$((FAIL_COUNT + algo_fail))
+            else
+              echo "${algo_label}: all $TRIALS trials loaded OK"
+            fi
+          }
+
+          # RSA
+          generate_and_load "rsa2048" "rsa:2048" "hard"
+          generate_and_load "rsa3072" "rsa:3072" "hard"
+          generate_and_load "rsa4096" "rsa:4096" "hard"
+
+          # ECDSA
+          generate_and_load "p256" "ec -pkeyopt ec_paramgen_curve:prime256v1" "hard"
+          generate_and_load "p384" "ec -pkeyopt ec_paramgen_curve:secp384r1" "hard"
+          generate_and_load "p521" "ec -pkeyopt ec_paramgen_curve:secp521r1" "hard"
+
+          generate_and_load "mldsa44" "ML-DSA-44" "hard"
+          generate_and_load "mldsa65" "ML-DSA-65" "hard"
+          generate_and_load "mldsa87" "ML-DSA-87" "hard"
+
+          echo "============================================"
+          echo "Full per-trial server output saved to $LOG_FILE (also uploaded as a workflow artifact)"
+          if [ "$FAIL_COUNT" -gt 0 ]; then
+            echo "FAILED ALGORITHMS:"
+            printf '  - %s\n' "${FAILED_ALGOS[@]}"
+            echo "Total rejected trials: $FAIL_COUNT"
+            exit 1
+          else
+            echo "All hard-checked algorithms (RSA, ECDSA, ML-DSA): 0 rejected signatures across $TRIALS trials each."
+          fi
+
+      - name: Upload full server output log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cert_load_test_full_log
+          path: cert_load_test_full.log
+          retention-days: 14
+
+      - name: Get Slack User ID
+        if: always()
+        id: slack_map
+        run: |
+          GITHUB_USER="${{ github.actor }}"
+          SLACK_USER_MAP='${{ vars.SLACK_USER_MAP_JSON }}'
+
+          SLACK_USER_ID=$(echo "$SLACK_USER_MAP" | jq -r --arg user "$GITHUB_USER" '.[$user] // ""')
+
+          echo "GitHub User: $GITHUB_USER"
+          echo "slack_user_id=$SLACK_USER_ID" >> $GITHUB_OUTPUT
+
+      - name: Send Slack notification (Failure)
+        if: always() && (failure() || cancelled())
+        run: |
+          SLACK_USER_ID="${{ steps.slack_map.outputs.slack_user_id }}"
+          if [ -n "$SLACK_USER_ID" ]; then
+            MENTION="<@$SLACK_USER_ID>"
+          else
+            MENTION="${GITHUB_ACTOR}"
+          fi
+          if [ "$GITHUB_REF_NAME" = "main" ]; then
+            MESSAGE="OpenSSL Connector Cert Signature DER Regression Test failed on branch \`${GITHUB_REF_NAME}\`\nRun: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          else
+            MESSAGE="OpenSSL Connector Cert Signature DER Regression Test failed on branch \`${GITHUB_REF_NAME}\`\nTriggered by: ${MENTION}\nRun: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          fi
+          curl -X POST -H 'Content-type: application/json' --data "{\"text\": \"${MESSAGE}\"}" ${{ secrets.SLACK_WEBHOOK_URL }}
