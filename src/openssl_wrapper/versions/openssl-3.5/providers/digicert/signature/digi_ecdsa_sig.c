@@ -197,10 +197,8 @@ static int digiprov_ecdsa_sign(void *vctx, unsigned char *sig, size_t *siglen,
     int ret = 0;
     size_t ecsize = ECDSA_size(ctx->ec);
     DP_ECDSA_SIG *pSig = NULL;
-    int rLen = 0;
-    int sLen = 0;
     ubyte *pSigPtr = sig;
-    int extraLen = 0;
+    int derLen = 0;
 
     if (!digiprov_is_running())
         return 0;
@@ -220,61 +218,17 @@ static int digiprov_ecdsa_sign(void *vctx, unsigned char *sig, size_t *siglen,
     pSig = (DP_ECDSA_SIG *) moc_ecdsa_sign(tbs, (int) tbslen, NULL, NULL, ctx->ec);
     if (NULL == pSig)
         return 0;
-    
-    /* DER encode the signature, we only support up to P521 so rLen and sLen will only need 1 length byte */
-    rLen = BN_num_bytes(pSig->r);
-    sLen = BN_num_bytes(pSig->s);
-    
-    /* If r and s will each have a 0x00 byte, a length byte, and a 0x02 tag byte
-       If total is > 127 there will be an extra length byte needed for the final seq 
-       but then no pair of 0x00 padding byte (this is P521 only)*/
-    if (rLen + sLen + 6 > 127)
-        extraLen = -1;
 
-    /* a 0x30 tag, a length byte minus extra if needed, and R followed by S */
-    if ((int) sigsize < rLen + sLen + 6 + extraLen + 2)
+    /* use OpenSSL's own ASN.1 encoder so r/s always get minimal DER INTEGER encoding (X.690 8.3.2) */
+    derLen = i2d_ECDSA_SIG((ECDSA_SIG *) pSig, NULL);
+    if (derLen <= 0 || (size_t) derLen > sigsize)
         goto exit;
 
-    *siglen = (rLen + sLen + 6 + extraLen + 2);
+    derLen = i2d_ECDSA_SIG((ECDSA_SIG *) pSig, &pSigPtr);
+    if (derLen <= 0)
+        goto exit;
 
-    *pSigPtr = (unsigned char) 0x30; /* Sequence tag */
-    pSigPtr++;
-
-    if (-1 == extraLen)
-    {
-       pSigPtr[0] = 0x81;
-       pSigPtr[1] = (ubyte) (rLen + sLen + 4);
-       pSigPtr[2] = 0x02; /* Integer tag */
-       pSigPtr[3] = (ubyte) rLen;
-       pSigPtr += 4;
-    }
-    else
-    {
-       pSigPtr[0] = (ubyte) (rLen + sLen + 6);
-       pSigPtr[1] = 0x02; /* Integer tag */
-       pSigPtr[2] = (ubyte) (rLen + 1);
-       pSigPtr[3] = 0x00;
-       pSigPtr += 4;
-    }
-
-    BN_bn2bin(pSig->r, pSigPtr);
-    pSigPtr += rLen;
-
-    pSigPtr[0] = 0x02; /* Integer tag */
-    pSigPtr++;
-
-    if (-1 == extraLen)
-    {
-        pSigPtr[0] = (ubyte) sLen;
-        pSigPtr++;
-    }
-    else
-    {
-        pSigPtr[0] = (ubyte) (sLen + 1);
-        pSigPtr[1] = 0x00;
-        pSigPtr += 2;
-    }
-    BN_bn2bin(pSig->s, pSigPtr);
+    *siglen = (size_t) derLen;
     ret = 1;
 
 exit:
