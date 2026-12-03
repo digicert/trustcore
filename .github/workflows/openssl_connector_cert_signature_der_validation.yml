@@ -91,7 +91,7 @@ jobs:
 
             echo "::group::${algo_label}: generating $TRIALS certs"
             for i in $(seq 1 "$TRIALS"); do
-              if ! "$OPENSSL" req -x509 -newkey "${newkey_args[@]}" \
+              if ! "$OPENSSL" req -provider digi -provider base -x509 -newkey "${newkey_args[@]}" \
                 -nodes -keyout "$CERT_DIR/k_${algo_label}_$i.pem" -out "$CERT_DIR/c_${algo_label}_$i.pem" \
                 -subj "/CN=test$i" -days 1 \
                 -addext "basicConstraints=critical,CA:TRUE" \

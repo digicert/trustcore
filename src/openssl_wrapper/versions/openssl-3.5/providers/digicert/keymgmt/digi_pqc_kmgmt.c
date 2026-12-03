@@ -267,6 +267,7 @@ static int digiprov_pqc_export(void *keydata, int selection, OSSL_CALLBACK *para
     ubyte4 priLen = 0;
     ubyte *pPub = NULL;
     ubyte4 pubLen = 0;
+    const char *privateParam = OSSL_PKEY_PARAM_PRIV_KEY;
     int ret = 0;
 
     if (!digiprov_is_running())
@@ -287,12 +288,13 @@ static int digiprov_pqc_export(void *keydata, int selection, OSSL_CALLBACK *para
             if (OK != status)
                 goto exit;
 
-            if (!ossl_param_build_set_octet_string(tmpl, params, OSSL_PKEY_PARAM_PRIV_KEY, (unsigned char *) pPri, (size_t) priLen))
-                goto exit;
+            /* the SDK only stores ML-DSA private key material in seed form, not an expanded
+               key; advertising it under PRIV_KEY breaks stock OpenSSL's strict length check
+               in cross-provider re-import paths (e.g. PEM encoding), so use SEED instead */
+            if (digiprov_pqc_cid_is_mldsa(pKey->cid))
+                privateParam = OSSL_PKEY_PARAM_ML_DSA_SEED;
 
-            /* the SDK only stores ML-DSA private key material in seed form; provide both names */
-            if (digiprov_pqc_cid_is_mldsa(pKey->cid) &&
-                !ossl_param_build_set_octet_string(tmpl, params, OSSL_PKEY_PARAM_ML_DSA_SEED, (unsigned char *) pPri, (size_t) priLen))
+            if (!ossl_param_build_set_octet_string(tmpl, params, privateParam, (unsigned char *) pPri, (size_t) priLen))
                 goto exit;
         }
 
@@ -354,10 +356,10 @@ static const OSSL_PARAM PQC_EXPORT_TYPES_BASE[] =
     OSSL_PARAM_END
 };
 
+/* export() never emits OSSL_PKEY_PARAM_PRIV_KEY for ML-DSA, only the seed */
 static const OSSL_PARAM PQC_EXPORT_TYPES_MLDSA[] =
 {
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
-    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, NULL, 0),
     OSSL_PARAM_END
 };
