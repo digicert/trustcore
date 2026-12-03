@@ -599,36 +599,40 @@ static int digiprov_pqc_sig_get_ctx_params(void *vctx, OSSL_PARAM *params)
         X509_ALGOR *algorithm;
         unsigned char *der = NULL;
 
-        if (ctx->pKey == NULL || ctx->mdCid != ht_none)
-            return 0;
+        /* shared dispatch: SLH-DSA keys have no algorithm identifier here, leave the param unset */
+        if (ctx->pKey != NULL && ctx->mdCid == ht_none)
+        {
+            switch (ctx->pKey->cid)
+            {
+                case cid_PQC_MLDSA_44: nid = NID_ML_DSA_44; break;
+                case cid_PQC_MLDSA_65: nid = NID_ML_DSA_65; break;
+                case cid_PQC_MLDSA_87: nid = NID_ML_DSA_87; break;
+                default: nid = NID_undef; break;
+            }
 
-        switch (ctx->pKey->cid)
-        {
-            case cid_PQC_MLDSA_44: nid = NID_ML_DSA_44; break;
-            case cid_PQC_MLDSA_65: nid = NID_ML_DSA_65; break;
-            case cid_PQC_MLDSA_87: nid = NID_ML_DSA_87; break;
-            default: return 0;
+            if (nid != NID_undef)
+            {
+                algorithm = X509_ALGOR_new();
+                if (algorithm == NULL)
+                    return 0;
+                if (!X509_ALGOR_set0(algorithm, OBJ_nid2obj(nid), V_ASN1_UNDEF, NULL))
+                {
+                    X509_ALGOR_free(algorithm);
+                    return 0;
+                }
+                derLen = i2d_X509_ALGOR(algorithm, &der);
+                X509_ALGOR_free(algorithm);
+                if (derLen <= 0)
+                {
+                    OPENSSL_free(der);
+                    return 0;
+                }
+                result = OSSL_PARAM_set_octet_string(p, der, (size_t) derLen);
+                OPENSSL_free(der);
+                if (!result)
+                    return 0;
+            }
         }
-
-        algorithm = X509_ALGOR_new();
-        if (algorithm == NULL)
-            return 0;
-        if (!X509_ALGOR_set0(algorithm, OBJ_nid2obj(nid), V_ASN1_UNDEF, NULL))
-        {
-            X509_ALGOR_free(algorithm);
-            return 0;
-        }
-        derLen = i2d_X509_ALGOR(algorithm, &der);
-        X509_ALGOR_free(algorithm);
-        if (derLen <= 0)
-        {
-            OPENSSL_free(der);
-            return 0;
-        }
-        result = OSSL_PARAM_set_octet_string(p, der, (size_t) derLen);
-        OPENSSL_free(der);
-        if (!result)
-            return 0;
     }
 
     p = OSSL_PARAM_locate(params, OSSL_SIGNATURE_PARAM_DIGEST_SIZE);
