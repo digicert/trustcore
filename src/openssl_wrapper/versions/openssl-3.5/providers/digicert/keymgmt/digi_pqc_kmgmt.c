@@ -255,6 +255,8 @@ static int digiprov_pqc_import(void *keydata, int selection, const OSSL_PARAM pa
     return digiprov_pqc_set_params_internal(pKey, params, TRUE);
 }
 
+static byteBoolean digiprov_pqc_cid_is_mldsa(size_t cid);
+
 static int digiprov_pqc_export(void *keydata, int selection, OSSL_CALLBACK *param_cb, void *cbarg)
 {
     MSTATUS status = OK;
