@@ -19,6 +19,7 @@ option(CM_ENABLE_POSTHANDSHAKE_AUTH "" OFF)
 option(CM_ENABLE_KEY_UPDATE "" OFF)
 option(CM_ENABLE_PSK "" OFF)
 option(CM_ENABLE_0RTT "" OFF)
+option(CM_ENABLE_MTC "Enable MTC server sample options." OFF)
 option(CM_BUILD_X32    "Build for 32Bit Machine." OFF)
 option(CM_BUILD_X64    "Build for 64Bit Machine." OFF)
 if (WIN32)
@@ -200,6 +201,9 @@ add_executable(openssl_server
                ${CMAKE_CURRENT_SOURCE_DIR}/ossl_sample_utils.c)
 target_compile_definitions(openssl_server PRIVATE
                            "-DOPENSSL_ENGINE")
+if(CM_ENABLE_MTC)
+  target_compile_definitions(openssl_server PRIVATE __ENABLE_DIGICERT_MTC__)
+endif()
 
 add_executable(openssl_client_tpm
                ${CMAKE_CURRENT_SOURCE_DIR}/openssl_client_tpm.c)

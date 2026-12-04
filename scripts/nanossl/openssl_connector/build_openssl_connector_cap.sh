@@ -85,6 +85,7 @@ function show_usage
   echo "   --static          - Build as static library."
   echo "   --toolchain <toolchain> - Cross compile build using the specified toolchain. This toolchain"
   echo "                             must have the appropriate handling in MocPlatform.cmake"
+  echo "   --mtc              - Enable MTC specific build options."
   echo ""
   exit 1
 }
@@ -144,6 +145,7 @@ OSSL_EXTRA_OPTS=""
 DISABLE_PQC_OPT=""
 OSSL_PQC_OPTION=" enable-mocana-pqc"
 BUILD_FOR_OSI=0
+MTC_OPTION=""
 
 while test $# -gt 0
 do
@@ -517,6 +519,10 @@ do
             BUILD_OPTIONS+=" --build-for-osi"
             BUILD_FOR_OSI=1
             ;;
+        --mtc)
+            echo "Enabling MTC specific build options..."
+            MTC_OPTION=" $1"
+            ;;
         *)
             echo "Invalid option: $1";
             INV_OPT=1
@@ -610,8 +616,8 @@ do
     cd ${MSS_PROJECTS_DIR}/initialize && ./build.sh $BUILD_OPTIONS $CUSTOM_ENTROPY_OPTION $FORCE_ENTROPY_EXAMPLE_OPTION $STATIC_OPTION $IPV6_OPTIONS $DISABLE_TCP_INIT_OPTIONS
     cd ${MSS_PROJECTS_DIR}/nanocap && ./build.sh $BUILD_OPTIONS $STATIC_OPTION $IPV6_OPTIONS
     cd ${MSS_PROJECTS_DIR}/crypto && ./build.sh $BUILD_OPTIONS $FIPS_OPTION $FIPS_700_COMPAT_OPTION $DISABLE_PQC_OPT --ssl --openssl${OSSL_VER} $RC5_DISABLE_CRYPTO_OPTION $STATIC_OPTION $RSA8K_OPTION $IPV6_OPTIONS
-    cd ${MSS_PROJECTS_DIR}/nanocert && ./build.sh $BUILD_OPTIONS $FIPS_OPTION $DISABLE_PQC_OPT --openssl $DISABLE_STRICT_CA_CHECK_OPTION $DISABLE_CERT_EXT_CHECK_OPTION $OCSP_OPTION $OCSP_CERT_OPTION $STATIC_OPTION $RSA8K_OPTION $IPV6_OPTIONS
-    cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $FIPS_OPTION $DISABLE_PQC_OPT --openssl_shim $DTLS_OPTION $DTLS_SRTP_OPTION $OPENSSL_OPTION $RSA1024_OPTION $SHA1_OPTION $TLS13_OPTION $OCSP_OPTION $SESSION_TICKET_OPTION $STATIC_OPTION $NANOSSL_OSSL_OPTIONS $STRICT_DH_OPTION $RSA8K_OPTION $IPV6_OPTIONS $FIPS_GCM_OPTION nanossl
+    cd ${MSS_PROJECTS_DIR}/nanocert && ./build.sh $BUILD_OPTIONS $FIPS_OPTION $DISABLE_PQC_OPT --openssl $DISABLE_STRICT_CA_CHECK_OPTION $DISABLE_CERT_EXT_CHECK_OPTION $OCSP_OPTION $OCSP_CERT_OPTION $STATIC_OPTION $RSA8K_OPTION $IPV6_OPTIONS $MTC_OPTION
+    cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $FIPS_OPTION $DISABLE_PQC_OPT --openssl_shim $DTLS_OPTION $DTLS_SRTP_OPTION $OPENSSL_OPTION $RSA1024_OPTION $SHA1_OPTION $TLS13_OPTION $OCSP_OPTION $SESSION_TICKET_OPTION $STATIC_OPTION $NANOSSL_OSSL_OPTIONS $STRICT_DH_OPTION $RSA8K_OPTION $IPV6_OPTIONS $FIPS_GCM_OPTION $MTC_OPTION nanossl
 
     if [ "$pass" == "second" ]; then
         cd ${MSS_DIR}/thirdparty/${OPENSSL_LIB_OPTION}
@@ -649,7 +655,7 @@ do
             fi
         fi
 
-        cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $FIPS_OPTION $REDEFINE_OPTION $DISABLE_PQC_OPT --openssl_shim $DTLS_OPTION $OPENSSL_OPTION $OCSP_OPTION $SESSION_TICKET_OPTION $STATIC_OPTION $NANOSSL_OSSL_OPTIONS $IPV6_OPTIONS $FIPS_GCM_OPTION openssl_shim_lib
+        cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $FIPS_OPTION $REDEFINE_OPTION $DISABLE_PQC_OPT --openssl_shim $DTLS_OPTION $OPENSSL_OPTION $OCSP_OPTION $SESSION_TICKET_OPTION $STATIC_OPTION $NANOSSL_OSSL_OPTIONS $IPV6_OPTIONS $FIPS_GCM_OPTION $MTC_OPTION openssl_shim_lib
     fi
 
     if test "$?" != "0"; then

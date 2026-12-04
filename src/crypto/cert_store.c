@@ -112,12 +112,12 @@ typedef struct identityPair
     AsymmetricKey               identityKey;
     ubyte                      *pAlias;
     ubyte4                      aliasLen;
-    sbyte4                      numCertificate;
-    SizedBuffer*                certificates;
-    ubyte4                      certAlgoFlags; /* see flag definitions in the .h file */
+    sbyte4                      numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE];
+    SizedBuffer*                certificates[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE];
+    ubyte4                      certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE]; /* see flag definitions in the .h file */
     ubyte4                      certAlgoId;
-    ubyte4                      signAlgoId;
-    ubyte2                      certKeyUsage;  /* key usage for certificate */
+    ubyte4                      signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE];
+    ubyte2                      certKeyUsage[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE];  /* key usage for certificate */
     extendedData                extData;
     struct identityPair*        pNextIdentityKeyPair;
 } identityPair;
@@ -152,6 +152,10 @@ typedef struct certStore
 
 #if !defined(__DISABLE_DIGICERT_CERTIFICATE_PARSING__)
     hashTableOfPtrs*            pCertHashTable;            /* a hash table of "certificateEntry"s */
+#endif
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+    hashTableOfPtrs*            pMtcCaHashTable;            /* a hash table of "MtcCaInfo"s, keyed by CA ID */
 #endif
 
     intBoolean                  isCertStoreLocked;          /*!!!! TODO */
@@ -210,6 +214,19 @@ typedef struct subjectDescr
     ubyte4                      subjectLength;
 
 } subjectDescr;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+/**
+ * @dont_show
+ * @internal
+ */
+typedef struct mtcCaIdDescr
+{
+    const ubyte*                pCaId;
+    ubyte4                      caIdLength;
+
+} mtcCaIdDescr;
+#endif
 
 
 /*------------------------------------------------------------------*/
@@ -339,7 +356,7 @@ static MSTATUS CERT_STORE_getCertificateEntryData( certificateEntry* pCertEntry,
     {
         identityPair* pIP = pCertEntry->link.pIdentityPair;
 
-        if ( pCertEntry->index >= pIP->numCertificate)
+        if ( pCertEntry->index >= pIP->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL])
         {
             status = ERR_INDEX_OOB;
             goto exit;
@@ -347,12 +364,12 @@ static MSTATUS CERT_STORE_getCertificateEntryData( certificateEntry* pCertEntry,
 
         if (ppRetCertDer)
         {
-            *ppRetCertDer = pIP->certificates[ pCertEntry->index].data;
+            *ppRetCertDer = pIP->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][ pCertEntry->index].data;
         }
 
         if (retCertDerLength)
         {
-            *retCertDerLength = pIP->certificates[pCertEntry->index].length;
+            *retCertDerLength = pIP->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][pCertEntry->index].length;
         }
 
         if (key)
@@ -539,6 +556,24 @@ CERT_STORE_freeTrustHashPtrElement(void *pHashCookie,
     return OK;
 }
 
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+/*------------------------------------------------------------------*/
+
+static MSTATUS
+CERT_STORE_freeMtcCaHashPtrElement(void *pHashCookie,
+                                   hashTablePtrElement *pFreeHashElement)
+{
+    MtcCaInfo* pInfo = (MtcCaInfo *) pFreeHashElement->pAppData;
+    MOC_UNUSED(pHashCookie);
+
+    CERT_STORE_freeMtcCaInfo(&pInfo);
+
+    FREE(pFreeHashElement);
+    return OK;
+}
+#endif /* __ENABLE_DIGICERT_MTC__ */
+
 #if !defined(__DISABLE_DIGICERT_CERTIFICATE_PARSING__)
 
 /*------------------------------------------------------------------*/
@@ -604,6 +639,10 @@ CERT_STORE_createStore(certStorePtr *ppNewStore)
     hashTableOfPtrs*    pCertHashTable = NULL;
 #endif
 
+#if defined(__ENABLE_DIGICERT_MTC__)
+    hashTableOfPtrs*    pMtcCaHashTable = NULL;
+#endif
+
     certStore*          pNewStore = NULL;
     MSTATUS             status;
 
@@ -641,6 +680,17 @@ CERT_STORE_createStore(certStorePtr *ppNewStore)
     }
 #endif
 
+#if defined(__ENABLE_DIGICERT_MTC__)
+    if (OK > (status = HASH_TABLE_createPtrsTable(&pMtcCaHashTable,
+                                                  MAX_SIZE_CERT_STORE_TRUST_HASH_TABLE,
+                                                  NULL,
+                                                  CERT_STORE_allocHashPtrElement,
+                                                  CERT_STORE_freeMtcCaHashPtrElement)))
+    {
+        goto exit;
+    }
+#endif
+
     /* add/clean trust hash tables to new store */
     pNewStore->pTrustHashTable = pTrustHashTable;
     pTrustHashTable = NULL;
@@ -648,6 +698,11 @@ CERT_STORE_createStore(certStorePtr *ppNewStore)
 #if !defined(__DISABLE_DIGICERT_CERTIFICATE_PARSING__)
     pNewStore->pCertHashTable = pCertHashTable;
     pCertHashTable = NULL;
+#endif
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+    pNewStore->pMtcCaHashTable = pMtcCaHashTable;
+    pMtcCaHashTable = NULL;
 #endif
 
     /* return/clean new store */
@@ -660,6 +715,10 @@ exit:
 
 #if !defined(__DISABLE_DIGICERT_CERTIFICATE_PARSING__)
     HASH_TABLE_removePtrsTable(pCertHashTable, NULL);
+#endif
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+    HASH_TABLE_removePtrsTable(pMtcCaHashTable, NULL);
 #endif
 
     if (pNewStore)
@@ -703,7 +762,7 @@ No flag definitions are required to use this callback.
 extern MSTATUS
 CERT_STORE_releaseStore(certStorePtr *ppReleaseStore)
 {
-    ubyte4  i, j;
+    ubyte4  i, j, t;
     sbyte4  k;
     MSTATUS status = OK;
 
@@ -746,13 +805,16 @@ CERT_STORE_releaseStore(certStorePtr *ppReleaseStore)
                       DIGI_FREE ((void **)&(pIdentityPair->pAlias));
                     }
 
-                    if (NULL != pIdentityPair->certificates)
+                    for (t = 0; t < CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE; t++)
                     {
-                        for (k = 0; k < pIdentityPair->numCertificate; k++)
+                        if (NULL != pIdentityPair->certificates[t])
                         {
-                            SB_Release(&pIdentityPair->certificates[k]);
+                            for (k = 0; k < pIdentityPair->numCertificate[t]; k++)
+                            {
+                                SB_Release(&pIdentityPair->certificates[t][k]);
+                            }
+                            FREE(pIdentityPair->certificates[t]);
                         }
-                        FREE(pIdentityPair->certificates);
                     }
 
                     FREE(pIdentityPair);
@@ -801,6 +863,10 @@ CERT_STORE_releaseStore(certStorePtr *ppReleaseStore)
 
 #if !defined(__DISABLE_DIGICERT_CERTIFICATE_PARSING__)
     HASH_TABLE_removePtrsTable((*ppReleaseStore)->pCertHashTable, NULL);
+#endif
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+    HASH_TABLE_removePtrsTable((*ppReleaseStore)->pMtcCaHashTable, NULL);
 #endif
 
     FREE(*ppReleaseStore);
@@ -862,9 +928,9 @@ CERT_STORE_addIdentityComponent(certStorePtr pCertStore,
 
     MSTATUS status;
 
-    cert = pIdentity->certificates[indexInIdentity].data;
+    cert = pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][indexInIdentity].data;
 
-    MF_attach(&mf, pIdentity->certificates[indexInIdentity].length, cert);
+    MF_attach(&mf, pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][indexInIdentity].length, cert);
 
     CS_AttachMemFile(&cs, &mf);
 
@@ -961,10 +1027,10 @@ CERT_STORE_CVC_addIdentityComponent(certStorePtr pCertStore,
     CV_CERT *pCertData = NULL;
     MSTATUS status;
 
-    pCertStart = pIdentity->certificates[indexInIdentity].data;
+    pCertStart = pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][indexInIdentity].data;
 
     status = CV_CERT_parseCert (
-        pIdentity->certificates[indexInIdentity].data, pIdentity->certificates[indexInIdentity].length, &pCertData);
+        pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][indexInIdentity].data, pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][indexInIdentity].length, &pCertData);
     if (OK != status)
         goto exit;
 
@@ -1067,9 +1133,9 @@ CERT_STORE_removeIdentityComponent(certStorePtr pCertStore,
     certificateEntry* pDelete = NULL;
     intBoolean deleteFound;
 
-    pCert = pIdentity->certificates[indexInIdentity].data;
+    pCert = pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][indexInIdentity].data;
 
-    MF_attach(&mf, pIdentity->certificates[indexInIdentity].length, pCert);
+    MF_attach(&mf, pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][indexInIdentity].length, pCert);
     CS_AttachMemFile(&cs, &mf);
 
     if (OK > ( status = X509_parseCertificate(cs, &pRoot)))
@@ -1137,7 +1203,7 @@ CERT_STORE_removeIdentityPairFromCertHashTable(certStorePtr pCertStore,
     MSTATUS status = OK;
     sbyte4 i;
 
-    for (i = 0; i < pIdentity->numCertificate; ++i)
+    for (i = 0; i < pIdentity->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL]; ++i)
     {
         if (OK > ( status = CERT_STORE_removeIdentityComponent(pCertStore,
                                                                pIdentity,
@@ -1161,7 +1227,7 @@ CERT_STORE_CVC_addIdentityPairToCertHashTable(certStorePtr pCertStore,
     MSTATUS status;
     sbyte4 i;
 
-    for (i = 0; i < pIdentity->numCertificate; ++i)
+    for (i = 0; i < pIdentity->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL]; ++i)
     {
         if (OK > ( status = CERT_STORE_CVC_addIdentityComponent(pCertStore,
                                                                 pIdentity,
@@ -1182,7 +1248,7 @@ CERT_STORE_addIdentityPairToCertHashTable(certStorePtr pCertStore,
     MSTATUS status;
     sbyte4 i;
 
-    for (i = 0; i < pIdentity->numCertificate; ++i)
+    for (i = 0; i < pIdentity->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL]; ++i)
     {
         if (OK > ( status = CERT_STORE_addIdentityComponent(pCertStore,
                                                             pIdentity,
@@ -1347,6 +1413,7 @@ exit:
 
 static MSTATUS
 CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
+                                       ubyte4 certTypeIndex,
                                        ubyte4 *pRetCertPubKeyType,
                                        intBoolean *pIsGood)
 {
@@ -1387,6 +1454,9 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
     certChainPtr pCertChain = NULL;
     struct certDescriptor *pDescr = NULL;
     sbyte4 i = 0;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    MtcCertificateType mtcType = mtc_certType_none;
+#endif
 
     if (OK > (status = (MSTATUS)HARDWARE_ACCEL_OPEN_CHANNEL(MOCANA_MSS, &hwAccelCtx)))
         goto exit;
@@ -1399,10 +1469,10 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
         { Complete, 0, 0}
     };
 
-    if (pIdentity->numCertificate > 0)
+    if (pIdentity->numCertificate[certTypeIndex] > 0)
     {
-        pDerCert = pIdentity->certificates[0].data;
-        derCertLength = pIdentity->certificates[0].length;
+        pDerCert = pIdentity->certificates[certTypeIndex][0].data;
+        derCertLength = pIdentity->certificates[certTypeIndex][0].length;
     }
 
     pKey = &pIdentity->identityKey;
@@ -1423,25 +1493,25 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
     }
 
     /* Validate the certificates form a valid chain via CERTCHAIN_createFromIKE, need to create certDescriptor array */
-    status = DIGI_CALLOC((void **) &pDescr, pIdentity->numCertificate, sizeof(certDescriptor));
+    status = DIGI_CALLOC((void **) &pDescr, pIdentity->numCertificate[certTypeIndex], sizeof(certDescriptor));
     if (OK != status)
       goto exit;
 
     /* copy each cert into a pDescr instance */
-    for(i = 0; i < pIdentity->numCertificate; ++i)
+    for(i = 0; i < pIdentity->numCertificate[certTypeIndex]; ++i)
     {
-        status = DIGI_MALLOC((void **) &pDescr[i].pCertificate, pIdentity->certificates[i].length);
+        status = DIGI_MALLOC((void **) &pDescr[i].pCertificate, pIdentity->certificates[certTypeIndex][i].length);
         if (OK != status)
             goto exit;
 
-        status = DIGI_MEMCPY(pDescr[i].pCertificate, pIdentity->certificates[i].data, pIdentity->certificates[i].length);
+        status = DIGI_MEMCPY(pDescr[i].pCertificate, pIdentity->certificates[certTypeIndex][i].data, pIdentity->certificates[certTypeIndex][i].length);
         if (OK != status)
             goto exit;
 
-        pDescr[i].certLength = pIdentity->certificates[i].length;
+        pDescr[i].certLength = pIdentity->certificates[certTypeIndex][i].length;
     }
 
-    status = CERTCHAIN_createFromIKE(MOC_ASYM(hwAccelCtx) &pCertChain, pDescr, (ubyte4) pIdentity->numCertificate);
+    status = CERTCHAIN_createFromIKE(MOC_ASYM(hwAccelCtx) &pCertChain, pDescr, (ubyte4) pIdentity->numCertificate[certTypeIndex]);
     if (OK != status)
       goto exit;
 
@@ -1524,6 +1594,16 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
         *pRetCertPubKeyType = certKey.type;
     }
 
+#if defined(__ENABLE_DIGICERT_MTC__)
+    /* An MTC leaf cert's signatureAlgorithm is id-alg-mtcProof, which has no
+     * (hash, keyType) meaning; skip the sign-algo classification below and
+     * leave pIdentity->signAlgoId at 0. */
+    if (OK > (status = X509_getMtcCertificateType(ASN1_FIRST_CHILD(pRoot), cs, &mtcType)))
+        goto exit;
+
+    if ((mtc_certType_standalone == mtcType) || (mtc_certType_landmarkRelative == mtcType))
+        goto certKeyChecks;
+#endif
 
     if ( OK > ASN1_WalkTree( pRoot, cs, signatureAlgoWalkInstructions, &pSignAlgoId))
     {
@@ -1643,17 +1723,20 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
     }
 
     /* we set both certAlgoFlags for legacy API purposes and set signAlgoId */
-    pIdentity->certAlgoFlags = hashType | pubKeyType;
+    pIdentity->certAlgoFlags[certTypeIndex] = hashType | pubKeyType;
 
     /* call to X509_getCertSignAlgoTypeEx will zero non-applicable id's, so ok to xor everything */
-    pIdentity->signAlgoId = 0;
-    CERT_STORE_ALGO_ID_SET_KEYTYPE(pIdentity->signAlgoId, signAlgoKeyId);
-    CERT_STORE_ALGO_ID_SET_HASH(pIdentity->signAlgoId, signAlgoHashId);
-    CERT_STORE_ALGO_ID_SET_CURVE(pIdentity->signAlgoId, signAlgoClAlgId);
+    pIdentity->signAlgoId[certTypeIndex] = 0;
+    CERT_STORE_ALGO_ID_SET_KEYTYPE(pIdentity->signAlgoId[certTypeIndex], signAlgoKeyId);
+    CERT_STORE_ALGO_ID_SET_HASH(pIdentity->signAlgoId[certTypeIndex], signAlgoHashId);
+    CERT_STORE_ALGO_ID_SET_CURVE(pIdentity->signAlgoId[certTypeIndex], signAlgoClAlgId);
 #ifdef __ENABLE_DIGICERT_PQC__
-    CERT_STORE_ALGO_ID_SET_QSALG(pIdentity->signAlgoId, signAlgoQsAlgId);
+    CERT_STORE_ALGO_ID_SET_QSALG(pIdentity->signAlgoId[certTypeIndex], signAlgoQsAlgId);
 #endif
 
+#if defined(__ENABLE_DIGICERT_MTC__)
+certKeyChecks:
+#endif
     /* Also we'll be setting the certAlgoId */
     pIdentity->certAlgoId = 0;
     CERT_STORE_ALGO_ID_SET_KEYTYPE(pIdentity->certAlgoId, (certKey.type));
@@ -1681,7 +1764,7 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
                 }
             }
 
-            pIdentity->certAlgoFlags &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
+            pIdentity->certAlgoFlags[certTypeIndex] &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
             *pIsGood = TRUE;
             break;
 	    }
@@ -1770,7 +1853,7 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
             }
 #endif
 
-            pIdentity->certAlgoFlags &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
+            pIdentity->certAlgoFlags[certTypeIndex] &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
 
             *pIsGood = TRUE;
 
@@ -1814,31 +1897,31 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
 #ifdef __ENABLE_DIGICERT_ECC_P192__
                 if (cid_EC_P192 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC192;
+                    pIdentity->certAlgoFlags[certTypeIndex] |= CERT_STORE_ALGO_FLAG_EC192;
                 } else
 #endif
 #ifndef __DISABLE_DIGICERT_ECC_P224__
                 if (cid_EC_P224 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC224;
+                    pIdentity->certAlgoFlags[certTypeIndex] |= CERT_STORE_ALGO_FLAG_EC224;
                 } else
 #endif
 #ifndef __DISABLE_DIGICERT_ECC_P256__
                 if (cid_EC_P256 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC256;
+                    pIdentity->certAlgoFlags[certTypeIndex] |= CERT_STORE_ALGO_FLAG_EC256;
                 } else
 #endif
 #ifndef __DISABLE_DIGICERT_ECC_P384__
                 if (cid_EC_P384 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC384;
+                    pIdentity->certAlgoFlags[certTypeIndex] |= CERT_STORE_ALGO_FLAG_EC384;
                 } else
 #endif
 #ifndef __DISABLE_DIGICERT_ECC_P521__
                 if (cid_EC_P521 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC521;
+                    pIdentity->certAlgoFlags[certTypeIndex] |= CERT_STORE_ALGO_FLAG_EC521;
                 } else
 #endif
                 {
@@ -1850,11 +1933,11 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
             {
                 if (cid_EC_Ed25519 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC25519;
+                    pIdentity->certAlgoFlags[certTypeIndex] |= CERT_STORE_ALGO_FLAG_EC25519;
                 }
                 else if (cid_EC_Ed448 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC448;
+                    pIdentity->certAlgoFlags[certTypeIndex] |= CERT_STORE_ALGO_FLAG_EC448;
 
                 }
             }
@@ -1876,7 +1959,7 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
 
             /* pIdentity->certAlgoFlags will just indicate the hybrid type and nothing else.
                We already had the hash portion 0x00, make sure the curve portion is 0x00 */
-            pIdentity->certAlgoFlags &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
+            pIdentity->certAlgoFlags[certTypeIndex] &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
 
             /* certAlgoId is what will actually contain the qsAlg and curve   */
             CERT_STORE_ALGO_ID_SET_CLALG(pIdentity->certAlgoId, certKey.clAlg);
@@ -1900,7 +1983,7 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
 
             /* pIdentity->certAlgoFlags will just indicate the qs type and nothing else.
                We already had the hash portion 0x00, make sure the curve portion is 0x00 */
-            pIdentity->certAlgoFlags &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
+            pIdentity->certAlgoFlags[certTypeIndex] &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
 
             /* certAlgoId is what will actually contain the qsAlg  */
             CERT_STORE_ALGO_ID_SET_QSALG(pIdentity->certAlgoId, certQsAlgId);
@@ -1919,7 +2002,7 @@ CERT_STORE_verifyCertWithAsymmetricKey(identityPair *pIdentity,
     /* now set the key usage */
     if (OK > (status = X509_getCertificateKeyUsageValue(ASN1_FIRST_CHILD(pRoot),
                                                          cs,
-                                                        &pIdentity->certKeyUsage)))
+                                                        &pIdentity->certKeyUsage[certTypeIndex])))
     {
         goto exit;
     }
@@ -1930,7 +2013,7 @@ exit:
 
     if(NULL != pDescr)
     {
-        for(i = 0; i < pIdentity->numCertificate; ++i)
+        for(i = 0; i < pIdentity->numCertificate[certTypeIndex]; ++i)
         {
             (void) CA_MGMT_freeCertificate(&pDescr[i]);
         }
@@ -2025,10 +2108,10 @@ CERT_STORE_CVC_verifyCertWithAsymmetricKey(identityPair *pIdentity,
         goto exit;
 
 
-    if (pIdentity->numCertificate > 0)
+    if (pIdentity->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] > 0)
     {
-        pDerCert = pIdentity->certificates[0].data;
-        derCertLength = pIdentity->certificates[0].length;
+        pDerCert = pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][0].data;
+        derCertLength = pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][0].length;
     }
 
     pKey = &pIdentity->identityKey;
@@ -2049,31 +2132,31 @@ CERT_STORE_CVC_verifyCertWithAsymmetricKey(identityPair *pIdentity,
     }
 
     /* Validate the certificates form a valid chain via CERTCHAIN_createFromCVC, need to create certDescriptor array */
-    status = DIGI_CALLOC((void **) &pDescr, pIdentity->numCertificate, sizeof(certDescriptor));
+    status = DIGI_CALLOC((void **) &pDescr, pIdentity->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL], sizeof(certDescriptor));
     if (OK != status)
       goto exit;
 
     /* copy each cert into a pDescr instance */
-    for(i = 0; i < pIdentity->numCertificate; ++i)
+    for(i = 0; i < pIdentity->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL]; ++i)
     {
-        status = DIGI_MALLOC((void **) &pDescr[i].pCertificate, pIdentity->certificates[i].length);
+        status = DIGI_MALLOC((void **) &pDescr[i].pCertificate, pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][i].length);
         if (OK != status)
             goto exit;
 
-        status = DIGI_MEMCPY(pDescr[i].pCertificate, pIdentity->certificates[i].data, pIdentity->certificates[i].length);
+        status = DIGI_MEMCPY(pDescr[i].pCertificate, pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][i].data, pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][i].length);
         if (OK != status)
             goto exit;
 
-        pDescr[i].certLength = pIdentity->certificates[i].length;
+        pDescr[i].certLength = pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][i].length;
     }
 
-    status = CERTCHAIN_createFromCVC(MOC_ASYM(hwAccelCtx) &pCertChain, pDescr, (ubyte4) pIdentity->numCertificate);
+    status = CERTCHAIN_createFromCVC(MOC_ASYM(hwAccelCtx) &pCertChain, pDescr, (ubyte4) pIdentity->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL]);
     if (OK != status)
       goto exit;
 
     /* parse the certificate */
     status = CV_CERT_parseCert (
-        pIdentity->certificates[0].data, pIdentity->certificates[0].length, &pCertData);
+        pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][0].data, pIdentity->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][0].length, &pCertData);
     if (OK != status)
         goto exit;
 
@@ -2221,13 +2304,13 @@ CERT_STORE_CVC_verifyCertWithAsymmetricKey(identityPair *pIdentity,
     }
 
     /* we set both certAlgoFlags for legacy API purposes and set signAlgoId */
-    pIdentity->certAlgoFlags = hashType | pubKeyType;
+    pIdentity->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] = hashType | pubKeyType;
 
     /* call to CV_CERT_getCertSignAlgoTypeEx will zero non-applicable id's, so ok to xor everything */
-    pIdentity->signAlgoId = 0;
-    CERT_STORE_ALGO_ID_SET_KEYTYPE(pIdentity->signAlgoId, signAlgoKeyId);
-    CERT_STORE_ALGO_ID_SET_HASH(pIdentity->signAlgoId, signAlgoHashId);
-    CERT_STORE_ALGO_ID_SET_CURVE(pIdentity->signAlgoId, signAlgoClAlgId);
+    pIdentity->signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] = 0;
+    CERT_STORE_ALGO_ID_SET_KEYTYPE(pIdentity->signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL], signAlgoKeyId);
+    CERT_STORE_ALGO_ID_SET_HASH(pIdentity->signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL], signAlgoHashId);
+    CERT_STORE_ALGO_ID_SET_CURVE(pIdentity->signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL], signAlgoClAlgId);
 
     /* Also we'll be setting the certAlgoId */
     pIdentity->certAlgoId = 0;
@@ -2256,7 +2339,7 @@ CERT_STORE_CVC_verifyCertWithAsymmetricKey(identityPair *pIdentity,
                 }
             }
 
-            pIdentity->certAlgoFlags &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
+            pIdentity->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
             *pIsGood = TRUE;
             break;
 	    }
@@ -2347,7 +2430,7 @@ CERT_STORE_CVC_verifyCertWithAsymmetricKey(identityPair *pIdentity,
             }
 #endif
 
-            pIdentity->certAlgoFlags &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
+            pIdentity->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] &= ~(CERT_STORE_ALGO_FLAG_ECCURVES);
 
             *pIsGood = TRUE;
 
@@ -2393,31 +2476,31 @@ CERT_STORE_CVC_verifyCertWithAsymmetricKey(identityPair *pIdentity,
 #ifdef __ENABLE_DIGICERT_ECC_P192__
                 if (cid_EC_P192 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC192;
+                    pIdentity->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] |= CERT_STORE_ALGO_FLAG_EC192;
                 } else
 #endif
 #ifndef __DISABLE_DIGICERT_ECC_P224__
                 if (cid_EC_P224 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC224;
+                    pIdentity->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] |= CERT_STORE_ALGO_FLAG_EC224;
                 } else
 #endif
 #ifndef __DISABLE_DIGICERT_ECC_P256__
                 if (cid_EC_P256 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC256;
+                    pIdentity->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] |= CERT_STORE_ALGO_FLAG_EC256;
                 } else
 #endif
 #ifndef __DISABLE_DIGICERT_ECC_P384__
                 if (cid_EC_P384 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC384;
+                    pIdentity->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] |= CERT_STORE_ALGO_FLAG_EC384;
                 } else
 #endif
 #ifndef __DISABLE_DIGICERT_ECC_P521__
                 if (cid_EC_P521 == certCurveId)
                 {
-                    pIdentity->certAlgoFlags |= CERT_STORE_ALGO_FLAG_EC521;
+                    pIdentity->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] |= CERT_STORE_ALGO_FLAG_EC521;
                 } else
 #endif
                 {
@@ -2439,7 +2522,7 @@ CERT_STORE_CVC_verifyCertWithAsymmetricKey(identityPair *pIdentity,
     } /* switch */
 
     /* Set the per algorithm default key usage */
-    pIdentity->certKeyUsage = keyUsage;
+    pIdentity->certKeyUsage[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] = keyUsage;
 
 exit:
 
@@ -2447,7 +2530,7 @@ exit:
 
     if(NULL != pDescr)
     {
-        for(i = 0; i < pIdentity->numCertificate; ++i)
+        for(i = 0; i < pIdentity->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL]; ++i)
         {
             (void) CA_MGMT_freeCertificate(&pDescr[i]);
         }
@@ -2532,6 +2615,7 @@ MOC_EXTERN MSTATUS CERT_STORE_addGenericIdentity (
 {
     ubyte4          keyType = 0;
     ubyte4          certLen = 0;
+    ubyte4          certIndex = CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL;
     identityPair*   pNewIdentity = NULL;
     MSTATUS         status;
 #ifdef __ENABLE_DIGICERT_CV_CERT__
@@ -2566,13 +2650,6 @@ MOC_EXTERN MSTATUS CERT_STORE_addGenericIdentity (
     {
         ubyte4 i;
 
-        /* duplicate the certificates */
-        if (NULL == (pNewIdentity->certificates = (SizedBuffer*) MALLOC(sizeof(SizedBuffer)*numCertificate)))
-        {
-            status = ERR_MEM_ALLOC_FAIL;
-            goto exit;
-        }
-
         for (i = 0; i < numCertificate; i++)
         {
             /* Determine the certificate length from the ASN1 encoding */
@@ -2582,6 +2659,33 @@ MOC_EXTERN MSTATUS CERT_STORE_addGenericIdentity (
                 /* ASN1_getTagLen will validate the computed certLen is not bigger than 
                    certificates[i].length, but if it's smaller, we will allow it and just truncate it */
                 certificates[i].length = certLen;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+                if (0 == i)
+                {
+                    /* classify the leaf cert so the chain is stored under the
+                     * matching identityCertTypes slot (traditional / MTC standalone / MTC landmark) */
+                    MtcCertificateType mtcType = mtc_certType_none;
+                    MemFile mtcMf;
+                    CStream mtcCs;
+                    ASN1_ITEMPTR pMtcRoot = NULL;
+
+                    MF_attach(&mtcMf, certificates[0].length, certificates[0].data);
+                    CS_AttachMemFile(&mtcCs, &mtcMf);
+
+                    if ((OK == X509_parseCertificate(mtcCs, &pMtcRoot)) &&
+                        (OK == X509_getMtcCertificateType(ASN1_FIRST_CHILD(pMtcRoot), mtcCs, &mtcType)))
+                    {
+                        if (mtc_certType_standalone == mtcType)
+                            certIndex = CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE;
+                        else if (mtc_certType_landmarkRelative == mtcType)
+                            certIndex = CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK;
+                    }
+
+                    if (NULL != pMtcRoot)
+                        TREE_DeleteTreeItem((TreeItem *) pMtcRoot);
+                }
+#endif
             }
             else
             {
@@ -2601,15 +2705,25 @@ MOC_EXTERN MSTATUS CERT_STORE_addGenericIdentity (
                 goto exit;
 #endif
             }
+        }
 
+        /* duplicate the certificates */
+        if (NULL == (pNewIdentity->certificates[certIndex] = (SizedBuffer*) MALLOC(sizeof(SizedBuffer)*numCertificate)))
+        {
+            status = ERR_MEM_ALLOC_FAIL;
+            goto exit;
+        }
+
+        for (i = 0; i < numCertificate; i++)
+        {
             status = SB_Allocate (
-                &pNewIdentity->certificates[i], certificates[i].length);
+                &pNewIdentity->certificates[certIndex][i], certificates[i].length);
             if (OK != status)
                 goto exit;
 
-            DIGI_MEMCPY(pNewIdentity->certificates[i].data, certificates[i].data, certificates[i].length);
+            DIGI_MEMCPY(pNewIdentity->certificates[certIndex][i].data, certificates[i].data, certificates[i].length);
         }
-        pNewIdentity->numCertificate = numCertificate;
+        pNewIdentity->numCertificate[certIndex] = numCertificate;
     }
 
     if (NULL != pKeyBlob)
@@ -2652,7 +2766,7 @@ MOC_EXTERN MSTATUS CERT_STORE_addGenericIdentity (
         else
 #endif
         {
-            if (OK > (status = CERT_STORE_verifyCertWithAsymmetricKey(pNewIdentity, &keyType, &isGood)))
+            if (OK > (status = CERT_STORE_verifyCertWithAsymmetricKey(pNewIdentity, certIndex, &keyType, &isGood)))
                 goto exit;
 
         }
@@ -2715,15 +2829,21 @@ exit:
         DIGI_FREE ((void **)&(pNewIdentity->pAlias));
       }
 
-      if (pNewIdentity->numCertificate > 0 && NULL != pNewIdentity->certificates)
       {
-        sbyte4 i;
-        for (i = 0; i < pNewIdentity->numCertificate; i++)
+        ubyte4 t;
+        for (t = 0; t < CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE; t++)
         {
-          SB_Release(&pNewIdentity->certificates[i]);
-        }
+          if (pNewIdentity->numCertificate[t] > 0 && NULL != pNewIdentity->certificates[t])
+          {
+            sbyte4 i;
+            for (i = 0; i < pNewIdentity->numCertificate[t]; i++)
+            {
+              SB_Release(&pNewIdentity->certificates[t][i]);
+            }
 
-        FREE(pNewIdentity->certificates);
+            FREE(pNewIdentity->certificates[t]);
+          }
+        }
       }
 
       FREE (pNewIdentity);
@@ -3029,6 +3149,290 @@ CERT_STORE_addIdentityWithCertificateChain(certStorePtr pCertStore,
 exit:
     return status;
 }
+
+/* Classifies and stores each entry's leaf cert (traditional / MTC standalone /
+ * MTC landmark-relative) under the matching identityCertTypes slot of one
+ * identity, all sharing the same optional key. */
+extern MSTATUS
+CERT_STORE_addIdentityWithMultiCertificateChain(
+  certStorePtr pCertStore,
+  ubyte *pAlias,
+  ubyte4 aliasLen,
+  CertificateChainEntry *pCertEntry,
+  ubyte4 numEntries,
+  const ubyte *pKeyBlob,
+  ubyte4 keyBlobLength
+  )
+{
+    MSTATUS         status;
+    identityPair*   pNewIdentity = NULL;
+    ubyte4          keyType = 0;
+    ubyte4          certLen = 0;
+    ubyte4          e, t;
+    intBoolean      slotUsed[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE] = { FALSE };
+#ifdef __ENABLE_DIGICERT_CV_CERT__
+    byteBoolean     isCvc[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE] = { FALSE };
+#endif
+
+    status = ERR_NULL_POINTER;
+    if ((NULL == pCertStore) || (NULL == pCertEntry) || (0 == numEntries))
+        goto exit;
+
+    if (OK > (status = CERT_STORE_checkStore(pCertStore)))
+        goto exit;
+
+    if ((NULL != pAlias) && (0 != aliasLen))
+    {
+        AsymmetricKey *pExistingKey = NULL;
+        ubyte *pExistingCert = NULL;
+        ubyte4 existingCertLen = 0;
+
+        status = CERT_STORE_findIdentityByAlias (
+            pCertStore, pAlias, aliasLen, &pExistingKey, &pExistingCert, &existingCertLen);
+        if (OK != status)
+            goto exit;
+
+        if ((NULL != pExistingKey) || (NULL != pExistingCert))
+        {
+            status = ERR_CERT_STORE_EXISTING_ALIAS;
+            goto exit;
+        }
+    }
+
+    status = DIGI_CALLOC ((void **) &pNewIdentity, sizeof(identityPair), 1);
+    if (OK != status)
+        goto exit;
+
+    if ((NULL != pAlias) && (0 != aliasLen))
+    {
+        status = DIGI_MALLOC ((void **) &(pNewIdentity->pAlias), aliasLen);
+        if (OK != status)
+            goto exit;
+
+        status = DIGI_MEMCPY (
+            (void *)(pNewIdentity->pAlias), (void *) pAlias, aliasLen);
+        if (OK != status)
+            goto exit;
+
+        pNewIdentity->aliasLen = aliasLen;
+    }
+
+    /* classify and store each chain entry into its matching identityCertTypes slot */
+    for (e = 0; e < numEntries; e++)
+    {
+        SizedBuffer *certificates = pCertEntry[e].pCertificates;
+        ubyte4       numCertificate = pCertEntry[e].numCertificates;
+        ubyte4       certIndex = CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL;
+        ubyte4       i;
+
+        if ((NULL == certificates) || (0 == numCertificate))
+        {
+            status = ERR_NULL_POINTER;
+            goto exit;
+        }
+
+        for (i = 0; i < numCertificate; i++)
+        {
+            /* Determine the certificate length from the ASN1 encoding */
+            status = ASN1_getTagLen(0x30, certificates[i].data, certificates[i].length, &certLen);
+            if (OK == status)
+            {
+                /* ASN1_getTagLen will validate the computed certLen is not bigger than
+                   certificates[i].length, but if it's smaller, we will allow it and just truncate it */
+                certificates[i].length = certLen;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+                if (0 == i)
+                {
+                    /* classify the leaf cert so the chain is stored under the
+                     * matching identityCertTypes slot (traditional / MTC standalone / MTC landmark) */
+                    MtcCertificateType mtcType = mtc_certType_none;
+                    MemFile mtcMf;
+                    CStream mtcCs;
+                    ASN1_ITEMPTR pMtcRoot = NULL;
+
+                    MF_attach(&mtcMf, certificates[0].length, certificates[0].data);
+                    CS_AttachMemFile(&mtcCs, &mtcMf);
+
+                    if ((OK == X509_parseCertificate(mtcCs, &pMtcRoot)) &&
+                        (OK == X509_getMtcCertificateType(ASN1_FIRST_CHILD(pMtcRoot), mtcCs, &mtcType)))
+                    {
+                        if (mtc_certType_standalone == mtcType)
+                            certIndex = CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE;
+                        else if (mtc_certType_landmarkRelative == mtcType)
+                            certIndex = CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK;
+                    }
+
+                    if (NULL != pMtcRoot)
+                        TREE_DeleteTreeItem((TreeItem *) pMtcRoot);
+                }
+#endif
+            }
+            else
+            {
+#ifdef __ENABLE_DIGICERT_CV_CERT__
+                if (0x7f == certificates[i].data[0])
+                {
+                    /* Not ASN1 sequence and starts with the right CVC tag byte.
+                     * Assume this is CVC for now, if it is not we will fail the
+                     * parse when adding to the store */
+                    isCvc[certIndex] = TRUE;
+                }
+                else
+                {
+                    status = ERR_CERT_INVALID_STRUCT;
+                    goto exit;
+                }
+#else
+                status = ERR_CERT_INVALID_STRUCT;
+                goto exit;
+#endif
+            }
+        }
+
+        /* each slot can only be filled by one entry */
+        if (TRUE == slotUsed[certIndex])
+        {
+            status = ERR_INVALID_ARG;
+            goto exit;
+        }
+        slotUsed[certIndex] = TRUE;
+
+        if (NULL == (pNewIdentity->certificates[certIndex] = (SizedBuffer*) MALLOC(sizeof(SizedBuffer)*numCertificate)))
+        {
+            status = ERR_MEM_ALLOC_FAIL;
+            goto exit;
+        }
+
+        for (i = 0; i < numCertificate; i++)
+        {
+            status = SB_Allocate (
+                &pNewIdentity->certificates[certIndex][i], certificates[i].length);
+            if (OK != status)
+                goto exit;
+
+            DIGI_MEMCPY(pNewIdentity->certificates[certIndex][i].data, certificates[i].data, certificates[i].length);
+        }
+        pNewIdentity->numCertificate[certIndex] = numCertificate;
+    }
+
+    if (NULL != pKeyBlob)
+    {
+        /* If this is not a standard RSA/ECC/DSA key, then call the special
+         * function that builds a key object.
+         */
+        if ( (0 == pKeyBlob[8]) && (0x01 < pKeyBlob[9]) )
+        {
+            status = SpecialMocAsymKeyDeserialize (
+                pCertStore, pKeyBlob, keyBlobLength, &(pNewIdentity->identityKey));
+            if (OK != status)
+                goto exit;
+        }
+        else
+        {
+            status = KEYBLOB_extractKeyBlobEx(pKeyBlob, keyBlobLength, &(pNewIdentity->identityKey));
+            if (OK > status)
+                goto exit;
+        }
+
+        keyType = (pNewIdentity->identityKey.type & 0xff);
+    }
+
+    /* verify each populated slot's leaf cert matches the shared key, and
+     * fill in that slot's certAlgoFlags/signAlgoId/certKeyUsage */
+    for (t = 0; t < CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE; t++)
+    {
+        intBoolean isGood = FALSE;
+
+        if (FALSE == slotUsed[t])
+            continue;
+
+#ifdef __ENABLE_DIGICERT_CV_CERT__
+        if (TRUE == isCvc[t])
+        {
+            status = CERT_STORE_CVC_verifyCertWithAsymmetricKey(pNewIdentity, &keyType, &isGood);
+            if (OK != status)
+                goto exit;
+        }
+        else
+#endif
+        {
+            if (OK > (status = CERT_STORE_verifyCertWithAsymmetricKey(pNewIdentity, t, &keyType, &isGood)))
+                goto exit;
+        }
+
+        if (FALSE == isGood)
+        {
+            status = ERR_CERT_STORE_CERT_KEY_MISMATCH;
+            goto exit;
+        }
+    }
+
+    if (OK > (status = CERT_STORE_convertPubKeyTypeToCertStoreKeyType(keyType, &keyType)))
+        goto exit;
+
+    if (NULL == pCertStore->pIdentityMatrixList[keyType][CERT_STORE_IDENTITY_TYPE_CERT_X509_V3])
+    {
+        /* add to head of list */
+        pCertStore->pIdentityMatrixList[keyType][CERT_STORE_IDENTITY_TYPE_CERT_X509_V3] = pNewIdentity;
+    }
+    else
+    {
+        /* add to end of list */
+        identityPair *pIdentityTravseList = pCertStore->pIdentityMatrixList[keyType][CERT_STORE_IDENTITY_TYPE_CERT_X509_V3];
+
+        while (NULL != pIdentityTravseList->pNextIdentityKeyPair)
+            pIdentityTravseList = (identityPair *) pIdentityTravseList->pNextIdentityKeyPair;
+
+        pIdentityTravseList->pNextIdentityKeyPair = pNewIdentity;
+    }
+
+#ifdef __ENABLE_DIGICERT_CV_CERT__
+    if (TRUE == isCvc[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL])
+    {
+        status = CERT_STORE_CVC_addIdentityPairToCertHashTable(pCertStore, pNewIdentity);
+    }
+    else
+#endif
+    {
+        /* index the new identity pair for issuer/serial number */
+        status = CERT_STORE_addIdentityPairToCertHashTable(pCertStore, pNewIdentity);
+    }
+
+    pNewIdentity = NULL;
+
+exit:
+
+    if (NULL != pNewIdentity)
+    {
+        CRYPTO_uninitAsymmetricKey (&(pNewIdentity->identityKey), NULL);
+
+        if (NULL != pNewIdentity->pAlias)
+        {
+            DIGI_FREE ((void **) &(pNewIdentity->pAlias));
+        }
+
+        for (t = 0; t < CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE; t++)
+        {
+            if (pNewIdentity->numCertificate[t] > 0 && NULL != pNewIdentity->certificates[t])
+            {
+                sbyte4 k;
+                for (k = 0; k < pNewIdentity->numCertificate[t]; k++)
+                {
+                    SB_Release(&pNewIdentity->certificates[t][k]);
+                }
+
+                FREE(pNewIdentity->certificates[t]);
+            }
+        }
+
+        FREE (pNewIdentity);
+    }
+
+    return status;
+
+} /* CERT_STORE_addIdentityWithMultiCertificateChain */
+
 #endif
 
 
@@ -3204,6 +3608,40 @@ exit:
     return status;
 
 } /* CERT_STORE_addIdentityPSK */
+
+
+/*------------------------------------------------------------------*/
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+static MSTATUS
+CERT_STORE_testMtcCaId(void* pAppData, void* pTestData, intBoolean *pRetIsMatch)
+{
+    MtcCaInfo*      pInfo      = (MtcCaInfo*) pAppData;
+    mtcCaIdDescr*   pCaIdDescr = (mtcCaIdDescr*) pTestData;
+    sbyte4          compareResult;
+    MSTATUS         status = OK;
+
+    if ((NULL == pInfo) || (NULL == pCaIdDescr))
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    *pRetIsMatch = FALSE;
+
+    if (pInfo->caIdLen == pCaIdDescr->caIdLength)
+    {
+        status = DIGI_MEMCMP(pInfo->pCaId, pCaIdDescr->pCaId,
+                             pCaIdDescr->caIdLength, &compareResult);
+
+        if (0 == compareResult)
+            *pRetIsMatch = TRUE;
+    }
+
+exit:
+    return status;
+}
+#endif /* __ENABLE_DIGICERT_MTC__ */
 
 
 /*------------------------------------------------------------------*/
@@ -3461,6 +3899,980 @@ exit:
 
 #endif /* __ENABLE_DIGICERT_CV_CERT__ */
 
+#if defined(__ENABLE_DIGICERT_MTC__)
+
+/* mtcMinSerial (2^48) and mtcMaxSerial (2^64-1) DER INTEGER content octets,
+ * per Section 5.5 of draft-ietf-plants-merkle-tree-certs. */
+static const ubyte gMtcMinSerial[] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+static const ubyte gMtcMaxSerial[] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+/* Compares two big-endian, unsigned DER INTEGER encodings (leading 0x00 pad
+ * bytes are stripped first). Returns <0, 0, >0 if pA is <, ==, > pB. */
+static sbyte4
+CERT_STORE_cmpBigEndianInt(const ubyte *pA, ubyte4 lenA, const ubyte *pB, ubyte4 lenB)
+{
+    while (lenA > 1 && 0 == *pA) { pA++; lenA--; }
+    while (lenB > 1 && 0 == *pB) { pB++; lenB--; }
+
+    if (lenA != lenB)
+        return (lenA < lenB) ? -1 : 1;
+
+    while (lenA > 0 && *pA == *pB) { pA++; pB++; lenA--; }
+
+    return (0 == lenA) ? 0 : ((*pA < *pB) ? -1 : 1);
+}
+
+/* Validates the fields Section 5.5 of draft-ietf-plants-merkle-tree-certs
+ * mandates for a Merkle Tree CA certificate. The caller has already located
+ * the critical Merkle Tree CA extension (pMtcExtension); this checks the
+ * remaining CA-wide constraints and the MTCCertificationAuthority value:
+ *   - the extension MUST be critical
+ *   - basicConstraints MUST be present with cA TRUE
+ *   - keyUsage MUST be present and assert keyCertSign
+ *   - MTCCertificationAuthority ::= SEQUENCE { sigAlg, minSerial, maxSerial }
+ *     MUST parse, and minSerial <= maxSerial MUST fall within
+ *     [mtcMinSerial, mtcMaxSerial] */
+static MSTATUS
+CERT_STORE_validateMtcCaCertificate(ubyte *pDerCert, ubyte4 derCertLength,
+                                     ASN1_ITEMPTR pTbsCert, CStream cs,
+                                     intBoolean isExtCritical,
+                                     ASN1_ITEMPTR pMtcExtension)
+{
+    MSTATUS         status = OK;
+    certExtensions  certExts;
+    intBoolean      isBcCritical = FALSE;
+    ubyte2          keyUsageValue = 0;
+    ASN1_ITEMPTR    pSigAlg;
+    ASN1_ITEMPTR    pMinSerial;
+    ASN1_ITEMPTR    pMaxSerial;
+    const ubyte*    pMinSerialBytes;
+    const ubyte*    pMaxSerialBytes;
+
+    /* The Merkle Tree CA extension MUST be marked critical; DER BOOLEAN TRUE
+     * is parsed as raw byte 0xFF (i.e. -1), not 1, so just check truthiness */
+    if (!isExtCritical)
+    {
+        status = ERR_CERT_INVALID_CERT_POLICY;
+        goto exit;
+    }
+
+    /* basicConstraints MUST be present and set the cA field to TRUE */
+    if (OK > (status = CA_MGMT_extractBasicConstraint(pDerCert, derCertLength,
+                                                       &isBcCritical, &certExts)))
+    {
+        goto exit;
+    }
+
+    if ((FALSE == certExts.hasBasicConstraints) || (FALSE == certExts.isCA))
+    {
+        status = ERR_CERT_INVALID_CERT_POLICY;
+        goto exit;
+    }
+
+    /* keyUsage MUST be present and assert at least the keyCertSign bit */
+    if (OK > (status = X509_getCertificateKeyUsageValue(pTbsCert, cs, &keyUsageValue)))
+    {
+        goto exit;
+    }
+
+    if (0 == (keyUsageValue & (1 << keyCertSign)))
+    {
+        status = ERR_CERT_INVALID_KEYUSAGE;
+        goto exit;
+    }
+
+    /* MTCCertificationAuthority ::= SEQUENCE { sigAlg AlgorithmIdentifier,
+     *                                          minSerial INTEGER,
+     *                                          maxSerial INTEGER } */
+    if ((pMtcExtension->id & CLASS_MASK) != UNIVERSAL || pMtcExtension->tag != SEQUENCE)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    if (NULL == (pSigAlg = ASN1_FIRST_CHILD(pMtcExtension)) ||
+        NULL == (pMinSerial = ASN1_NEXT_SIBLING(pSigAlg)) ||
+        NULL == (pMaxSerial = ASN1_NEXT_SIBLING(pMinSerial)))
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    if ((pMinSerial->id & CLASS_MASK) != UNIVERSAL || pMinSerial->tag != INTEGER ||
+        (pMaxSerial->id & CLASS_MASK) != UNIVERSAL || pMaxSerial->tag != INTEGER)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    /* minSerial and maxSerial MUST fall within [mtcMinSerial, mtcMaxSerial]
+     * and minSerial MUST NOT be greater than maxSerial */
+    pMinSerialBytes = (const ubyte *) CS_memaccess(cs, pMinSerial->dataOffset, (sbyte4) pMinSerial->length);
+    pMaxSerialBytes = (const ubyte *) CS_memaccess(cs, pMaxSerial->dataOffset, (sbyte4) pMaxSerial->length);
+
+    if (NULL == pMinSerialBytes || NULL == pMaxSerialBytes)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    if ((0 > CERT_STORE_cmpBigEndianInt(pMinSerialBytes, pMinSerial->length, gMtcMinSerial, sizeof(gMtcMinSerial))) ||
+        (0 < CERT_STORE_cmpBigEndianInt(pMaxSerialBytes, pMaxSerial->length, gMtcMaxSerial, sizeof(gMtcMaxSerial))) ||
+        (0 < CERT_STORE_cmpBigEndianInt(pMinSerialBytes, pMinSerial->length, pMaxSerialBytes, pMaxSerial->length)))
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+exit:
+    return status;
+}
+
+/* Strips any DER sign-extension byte and left-pads pSrc into an 8-byte,
+ * big-endian field. Fails if the value does not fit in 8 bytes. */
+static MSTATUS
+CERT_STORE_packBigEndian8(const ubyte *pSrc, ubyte4 srcLen, ubyte pDst[8])
+{
+    while (srcLen > 1 && 0 == *pSrc) { pSrc++; srcLen--; }
+
+    if (srcLen > 8)
+        return ERR_CERT_INVALID_STRUCT;
+
+    DIGI_MEMSET(pDst, 0x00, 8);
+    if (srcLen > 0)
+        DIGI_MEMCPY(pDst + (8 - srcLen), pSrc, srcLen);
+
+    return OK;
+}
+
+MOC_EXTERN MSTATUS
+CERT_STORE_freeMtcCaInfo(MtcCaInfo **ppInfo)
+{
+    if (NULL == ppInfo || NULL == *ppInfo)
+        return OK;
+
+    if (NULL != (*ppInfo)->pCaId)
+    {
+        DIGI_FREE((void **) &(*ppInfo)->pCaId);
+    }
+
+    if (NULL != (*ppInfo)->pCosignerKey)
+    {
+        CRYPTO_uninitAsymmetricKey((*ppInfo)->pCosignerKey, NULL);
+        DIGI_FREE((void **) &(*ppInfo)->pCosignerKey);
+    }
+
+    DIGI_FREE((void **) ppInfo);
+
+    return OK;
+}
+
+/* Extracts the CA ID, cosigner public key, hash algorithm, and serial range
+ * (Section 7.1) from a Merkle Tree CA certificate; the caller does not need
+ * to retain the certificate's DER bytes beyond this call. */
+MOC_EXTERN MSTATUS
+CERT_STORE_extractMtcCaInfo(MOC_ASYM(hwAccelDescr hwAccelCtx)
+                            const ubyte *pDerCert, ubyte4 derCertLength,
+                            MtcCaInfo **ppRetInfo)
+{
+    MSTATUS         status;
+    MemFile         mf;
+    CStream         cs;
+    ASN1_ITEMPTR    pCertRoot = NULL;
+    ASN1_ITEMPTR    pCertificate;
+    ASN1_ITEMPTR    pTbsCert;
+    ASN1_ITEMPTR    pExtensions = NULL;
+    ASN1_ITEMPTR    pMtcExtension = NULL;
+    ASN1_ITEMPTR    pCaIdItem = NULL;
+    ASN1_ITEMPTR    pSigAlg;
+    ASN1_ITEMPTR    pMinSerial;
+    ASN1_ITEMPTR    pMaxSerial;
+    const ubyte*    pCaIdBytes = NULL;
+    const ubyte*    pMinBytes = NULL;
+    const ubyte*    pMaxBytes = NULL;
+    intBoolean      critical = FALSE;
+    MtcCaInfo*      pInfo = NULL;
+
+    if (NULL == pDerCert || 0 == derCertLength || NULL == ppRetInfo)
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    *ppRetInfo = NULL;
+
+    MF_attach(&mf, derCertLength, (ubyte *) pDerCert);
+    CS_AttachMemFile(&cs, &mf);
+
+    if (OK > (status = X509_parseCertificate(cs, &pCertRoot)))
+    {
+        goto exit;
+    }
+
+    pCertificate = ASN1_FIRST_CHILD(pCertRoot);
+    pTbsCert = (NULL == pCertificate) ? NULL : ASN1_FIRST_CHILD(pCertificate);
+    if (NULL == pTbsCert)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    /* X509_getCertificateExtensions expects the outer Certificate node (it
+     * descends to the TBSCertificate itself), not pTbsCert */
+    if (OK > (status = X509_getCertificateExtensions(pCertificate, &pExtensions)))
+    {
+        goto exit;
+    }
+
+    if (NULL == pExtensions)
+    {
+        status = ERR_CERT_NO_EXTENSION_FOUND;
+        goto exit;
+    }
+
+    if (OK > (status = X509_getCertExtension(pExtensions, cs,
+                                              mtcCertificationAuthoritySHA256_OID,
+                                              &critical, &pMtcExtension)))
+    {
+        goto exit;
+    }
+
+    if (NULL == pMtcExtension)
+    {
+        status = ERR_CERT_NO_EXTENSION_FOUND;
+        goto exit;
+    }
+
+    if (NULL == (pInfo = (MtcCaInfo *) MALLOC(sizeof(MtcCaInfo))))
+    {
+        status = ERR_MEM_ALLOC_FAIL;
+        goto exit;
+    }
+
+    DIGI_MEMSET((ubyte *) pInfo, 0x00, sizeof(MtcCaInfo));
+
+    /* only one Merkle Tree CA hash algorithm is defined today */
+    pInfo->hashAlgo = ht_sha256;
+
+    /* CA ID: the subject's single id-rdna-trustAnchorID attribute value;
+     * X509_getSubjectEntryByOID also expects the outer Certificate node */
+    if (OK > (status = X509_getSubjectEntryByOID(pCertificate, cs,
+                                                  mtcCaIdAttribute_OID,
+                                                  &pCaIdItem)))
+    {
+        goto exit;
+    }
+
+    pCaIdBytes = (const ubyte *) CS_memaccess(cs, pCaIdItem->dataOffset, (sbyte4) pCaIdItem->length);
+    if (NULL == pCaIdBytes)
+    {
+        status = ERR_MEM_;
+        goto exit;
+    }
+
+    if (OK > (status = DIGI_MALLOC((void **) &pInfo->pCaId, pCaIdItem->length)))
+    {
+        goto exit;
+    }
+
+    DIGI_MEMCPY(pInfo->pCaId, pCaIdBytes, pCaIdItem->length);
+    pInfo->caIdLen = pCaIdItem->length;
+
+    /* CA cosigner public key */
+    if (OK > (status = DIGI_MALLOC((void **) &pInfo->pCosignerKey, sizeof(AsymmetricKey))))
+    {
+        goto exit;
+    }
+
+    DIGI_MEMSET((ubyte *) pInfo->pCosignerKey, 0x00, sizeof(AsymmetricKey));
+
+    if (OK > (status = X509_setKeyFromSubjectPublicKeyInfo(MOC_ASYM(hwAccelCtx)
+                                                            pCertificate, cs,
+                                                            pInfo->pCosignerKey)))
+    {
+        goto exit;
+    }
+
+    /* minSerial / maxSerial from the MTCCertificationAuthority extension value */
+    if (NULL == (pSigAlg = ASN1_FIRST_CHILD(pMtcExtension)) ||
+        NULL == (pMinSerial = ASN1_NEXT_SIBLING(pSigAlg)) ||
+        NULL == (pMaxSerial = ASN1_NEXT_SIBLING(pMinSerial)))
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    pMinBytes = (const ubyte *) CS_memaccess(cs, pMinSerial->dataOffset, (sbyte4) pMinSerial->length);
+    pMaxBytes = (const ubyte *) CS_memaccess(cs, pMaxSerial->dataOffset, (sbyte4) pMaxSerial->length);
+
+    if (NULL == pMinBytes || NULL == pMaxBytes)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    if (OK > (status = CERT_STORE_packBigEndian8(pMinBytes, pMinSerial->length, pInfo->minSerial)))
+    {
+        goto exit;
+    }
+
+    if (OK > (status = CERT_STORE_packBigEndian8(pMaxBytes, pMaxSerial->length, pInfo->maxSerial)))
+    {
+        goto exit;
+    }
+
+    *ppRetInfo = pInfo;
+    pInfo = NULL;
+    status = OK;
+
+exit:
+
+    if (NULL != pCaIdBytes)
+    {
+        CS_stopaccess(cs, pCaIdBytes);
+    }
+
+    if (NULL != pMinBytes)
+    {
+        CS_stopaccess(cs, pMinBytes);
+    }
+
+    if (NULL != pMaxBytes)
+    {
+        CS_stopaccess(cs, pMaxBytes);
+    }
+
+    if (NULL != pInfo)
+    {
+        CERT_STORE_freeMtcCaInfo(&pInfo);
+    }
+
+    if (NULL != pCertRoot)
+    {
+        TREE_DeleteTreeItem((TreeItem *) pCertRoot);
+    }
+
+    return status;
+}
+
+/* Validates and extracts an MTC CA certificate's attributes (Section 7.1) and
+ * registers them in the store's MTC CA registry, keyed by CA ID. Re-adding the
+ * same CA ID replaces the previously registered attributes. Returns
+ * ERR_CERT_NO_EXTENSION_FOUND if pDerCert is not an MTC CA certificate. */
+MOC_EXTERN MSTATUS
+CERT_STORE_addMtcCaCertificate(MOC_ASYM(hwAccelDescr hwAccelCtx)
+                               certStorePtr pCertStore,
+                               const ubyte *pDerCert, ubyte4 derCertLength)
+{
+    MSTATUS         status;
+    MemFile         mf;
+    CStream         cs;
+    ASN1_ITEMPTR    pCertRoot = NULL;
+    ASN1_ITEMPTR    pTbsCert;
+    ASN1_ITEMPTR    pExtensions = NULL;
+    ASN1_ITEMPTR    pMtcExtension = NULL;
+    intBoolean      isMtcCritical = FALSE;
+    MtcCaInfo*      pInfo = NULL;
+    MtcCaInfo*      pOldInfo = NULL;
+    mtcCaIdDescr    caIdData;
+    ubyte4          hashValue;
+    intBoolean      foundEntry = FALSE;
+
+    if (NULL == pCertStore || NULL == pDerCert || 0 == derCertLength)
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    if (OK > (status = CERT_STORE_checkStore(pCertStore)))
+    {
+        goto exit;
+    }
+
+    MF_attach(&mf, derCertLength, (ubyte *) pDerCert);
+    CS_AttachMemFile(&cs, &mf);
+
+    if (OK > (status = X509_parseCertificate(cs, &pCertRoot)))
+    {
+        goto exit;
+    }
+
+    pTbsCert = ASN1_FIRST_CHILD(pCertRoot);
+    if (NULL == pTbsCert)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    if (OK > (status = X509_getCertificateExtensions(pTbsCert, &pExtensions)))
+    {
+        goto exit;
+    }
+
+    if (NULL == pExtensions)
+    {
+        status = ERR_CERT_NO_EXTENSION_FOUND;
+        goto exit;
+    }
+
+    if (OK > (status = X509_getCertExtension(pExtensions, cs,
+                                              mtcCertificationAuthoritySHA256_OID,
+                                              &isMtcCritical, &pMtcExtension)))
+    {
+        goto exit;
+    }
+
+    if (NULL == pMtcExtension)
+    {
+        status = ERR_CERT_NO_EXTENSION_FOUND;
+        goto exit;
+    }
+
+    if (OK > (status = CERT_STORE_validateMtcCaCertificate(
+                  (ubyte *) pDerCert, derCertLength, pTbsCert, cs,
+                  isMtcCritical, pMtcExtension)))
+    {
+        goto exit;
+    }
+
+    if (OK > (status = CERT_STORE_extractMtcCaInfo(MOC_ASYM(hwAccelCtx)
+                                                    pDerCert, derCertLength, &pInfo)))
+    {
+        goto exit;
+    }
+
+    HASH_VALUE_hashGen(pInfo->pCaId, pInfo->caIdLen,
+                       MOCANA_CERT_STORE_INIT_HASH_VALUE, &hashValue);
+
+    caIdData.pCaId      = pInfo->pCaId;
+    caIdData.caIdLength = pInfo->caIdLen;
+
+    /* replace any existing registration for this CA ID */
+    if (OK > (status = HASH_TABLE_deletePtr(pCertStore->pMtcCaHashTable, hashValue,
+                                            (void *) &caIdData, CERT_STORE_testMtcCaId,
+                                            (void **) &pOldInfo, &foundEntry)))
+    {
+        goto exit;
+    }
+
+    if (foundEntry && NULL != pOldInfo)
+    {
+        CERT_STORE_freeMtcCaInfo(&pOldInfo);
+    }
+
+    if (OK > (status = HASH_TABLE_addPtr(pCertStore->pMtcCaHashTable, hashValue, pInfo)))
+    {
+        goto exit;
+    }
+
+    pInfo = NULL;
+
+exit:
+
+    if (NULL != pInfo)
+    {
+        CERT_STORE_freeMtcCaInfo(&pInfo);
+    }
+
+    if (NULL != pCertRoot)
+    {
+        TREE_DeleteTreeItem((TreeItem *) pCertRoot);
+    }
+
+    return status;
+}
+
+/* Looks up a previously registered MTC CA's attributes by CA ID. The returned
+ * MtcCaInfo is owned by the store and remains valid until the store is
+ * released or the CA ID is re-registered. */
+MOC_EXTERN MSTATUS
+CERT_STORE_findMtcCaInfo(const certStorePtr pCertStore,
+                         const ubyte *pCaId, ubyte4 caIdLen,
+                         const MtcCaInfo **ppRetInfo)
+{
+    MSTATUS         status;
+    mtcCaIdDescr    caIdData;
+    ubyte4          hashValue;
+    intBoolean      foundEntry = FALSE;
+    MtcCaInfo*      pInfo = NULL;
+
+    if (NULL == pCertStore || NULL == pCaId || 0 == caIdLen || NULL == ppRetInfo)
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    *ppRetInfo = NULL;
+
+    caIdData.pCaId      = pCaId;
+    caIdData.caIdLength = caIdLen;
+
+    HASH_VALUE_hashGen(pCaId, caIdLen, MOCANA_CERT_STORE_INIT_HASH_VALUE, &hashValue);
+
+    if (OK > (status = HASH_TABLE_findPtr(pCertStore->pMtcCaHashTable, hashValue,
+                                          (void *) &caIdData, CERT_STORE_testMtcCaId,
+                                          (void **) &pInfo, &foundEntry)))
+    {
+        goto exit;
+    }
+
+    if (foundEntry)
+    {
+        *ppRetInfo = pInfo;
+    }
+    else
+    {
+        status = ERR_CERT_NOT_FOUND;
+    }
+
+exit:
+    return status;
+}
+
+/* Iterates the MTC CA registry, returning one CA ID per call; used to build
+ * the list of CA IDs to advertise in a trust_anchors-style extension. */
+MOC_EXTERN MSTATUS
+CERT_STORE_traverseMtcCaIds(const certStorePtr pCertStore,
+                            void **ppCookie, ubyte4 *pIndex,
+                            const ubyte **ppRetCaId, ubyte4 *pRetCaIdLen)
+{
+    MSTATUS     status = OK;
+    MtcCaInfo*  pInfo;
+
+    if (NULL == pCertStore || NULL == ppCookie || NULL == pIndex ||
+        NULL == ppRetCaId || NULL == pRetCaIdLen)
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    *ppRetCaId = NULL;
+    *pRetCaIdLen = 0;
+
+    pInfo = (MtcCaInfo *) HASH_TABLE_iteratePtrTable(pCertStore->pMtcCaHashTable, ppCookie, pIndex);
+    if (NULL != pInfo)
+    {
+        *ppRetCaId = pInfo->pCaId;
+        *pRetCaIdLen = pInfo->caIdLen;
+    }
+
+exit:
+    return status;
+}
+
+/* Extracts the MTC CA ID (mtcCaIdAttribute_OID) from a leaf cert's issuer
+ * name; the issuer DN of an MTC leaf cert equals the subject DN of the CA
+ * that issued it, so this is the same attribute CERT_STORE_extractMtcCaInfo
+ * reads from the CA cert's own subject. */
+static MSTATUS
+CERT_STORE_getMtcLeafIssuerCaId(const SizedBuffer *pLeafCert,
+                                const ubyte **ppRetCaId, ubyte4 *pRetCaIdLen)
+{
+    MSTATUS      status;
+    MemFile      mf;
+    CStream      cs;
+    ASN1_ITEMPTR pCertRoot = NULL;
+    ASN1_ITEMPTR pIssuer;
+    ASN1_ITEMPTR pSerialNumber;
+    ASN1_ITEMPTR pCaIdItem;
+
+    *ppRetCaId = NULL;
+    *pRetCaIdLen = 0;
+
+    MF_attach(&mf, pLeafCert->length, pLeafCert->data);
+    CS_AttachMemFile(&cs, &mf);
+
+    if (OK > (status = X509_parseCertificate(cs, &pCertRoot)))
+    {
+        goto exit;
+    }
+
+    if (OK > (status = X509_getCertificateIssuerSerialNumber(
+                  ASN1_FIRST_CHILD(pCertRoot), &pIssuer, &pSerialNumber)))
+    {
+        goto exit;
+    }
+
+    if (OK > (status = X509_getEntryByOID(pIssuer, cs, mtcCaIdAttribute_OID, &pCaIdItem)))
+    {
+        goto exit;
+    }
+
+    *ppRetCaId = (const ubyte *) CS_memaccess(cs, pCaIdItem->dataOffset, (sbyte4) pCaIdItem->length);
+    if (NULL == *ppRetCaId)
+    {
+        status = ERR_MEM_;
+        goto exit;
+    }
+
+    *pRetCaIdLen = pCaIdItem->length;
+
+exit:
+    if (NULL != pCertRoot)
+    {
+        TREE_DeleteTreeItem((TreeItem *) pCertRoot);
+    }
+
+    return status;
+}
+
+/* Extracts the log number from a leaf's serialNumber, where
+ * serialNumber = (log_number << 48) | index (Section 6.2,
+ * draft-ietf-plants-merkle-tree-certs). Used to test whether a requested
+ * landmarkGroups/landmarks trust anchor ID's log component matches. */
+static MSTATUS
+CERT_STORE_getMtcLeafLogNumber(const SizedBuffer *pLeafCert, ubyte4 *pRetLogNumber)
+{
+    MSTATUS      status;
+    MemFile      mf;
+    CStream      cs;
+    ASN1_ITEMPTR pCertRoot = NULL;
+    ASN1_ITEMPTR pIssuer;
+    ASN1_ITEMPTR pSerialNumber;
+    const ubyte* pSerialStart = NULL;
+    const ubyte* pSerialBytes;
+    ubyte4       serialLen;
+    ubyte8       serialValue = 0;
+    ubyte4       i;
+
+    *pRetLogNumber = 0;
+
+    MF_attach(&mf, pLeafCert->length, pLeafCert->data);
+    CS_AttachMemFile(&cs, &mf);
+
+    if (OK > (status = X509_parseCertificate(cs, &pCertRoot)))
+    {
+        goto exit;
+    }
+
+    if (OK > (status = X509_getCertificateIssuerSerialNumber(
+                  ASN1_FIRST_CHILD(pCertRoot), &pIssuer, &pSerialNumber)))
+    {
+        goto exit;
+    }
+
+    pSerialStart = (const ubyte *) CS_memaccess(cs, pSerialNumber->dataOffset, (sbyte4) pSerialNumber->length);
+    if (NULL == pSerialStart)
+    {
+        status = ERR_MEM_;
+        goto exit;
+    }
+
+    pSerialBytes = pSerialStart;
+    serialLen = pSerialNumber->length;
+
+    /* strip a DER sign-extension pad byte, if present */
+    while (serialLen > 1 && 0 == *pSerialBytes) { pSerialBytes++; serialLen--; }
+
+    if (serialLen > 8)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    for (i = 0; i < serialLen; i++)
+        serialValue = (serialValue << 8) | pSerialBytes[i];
+
+    *pRetLogNumber = (ubyte4) (serialValue >> 48);
+    status = OK;
+
+exit:
+    if (NULL != pSerialStart)
+    {
+        CS_stopaccess(cs, pSerialStart);
+    }
+
+    if (NULL != pCertRoot)
+    {
+        TREE_DeleteTreeItem((TreeItem *) pCertRoot);
+    }
+
+    return status;
+}
+
+/* Removes one base-128-encoded OID component (X.690 8.19.2) from the front
+ * of *ppData/*pLen, as used by trust anchor ID suffixes (Section 5.3.1,
+ * draft-ietf-tls-trust-anchor-ids). Fails if the buffer is empty or the
+ * encoding is truncated. */
+static MSTATUS
+CERT_STORE_decodeOidComponent(const ubyte **ppData, ubyte4 *pLen, ubyte8 *pRetValue)
+{
+    const ubyte *p = *ppData;
+    ubyte4 len = *pLen;
+    ubyte4 consumed = 0;
+    ubyte8 value = 0;
+
+    if (0 == len)
+        return ERR_CERT_INVALID_STRUCT;
+
+    while (TRUE)
+    {
+        if (consumed >= len)
+            return ERR_CERT_INVALID_STRUCT;
+
+        value = (value << 7) | (ubyte8) (p[consumed] & 0x7f);
+        consumed++;
+
+        if (0 == (p[consumed - 1] & 0x80))
+            break;
+    }
+
+    *ppData = p + consumed;
+    *pLen = len - consumed;
+    *pRetValue = value;
+    return OK;
+}
+
+/* Determines whether a requested trust anchor ID (as sent in a TLS
+ * trust_anchors extension) "contains" the trust anchor ID of a given MTC
+ * cert-type slot, per Section 8 of draft-ietf-plants-merkle-tree-certs and
+ * Section 5.3.1 of draft-ietf-tls-trust-anchor-ids:
+ *   - a bare CA ID (no suffix) only contains the standalone slot
+ *   - a landmarkGroups(2) group ID (caID.2.N...) contains both the
+ *     standalone slot and any landmark-relative slot from log N
+ *   - a landmarks(1) ID (caID.1.N...) contains only a landmark-relative
+ *     slot from log N (used by the recovery mechanism)
+ * This store does not track individual landmark numbers, so any
+ * landmark-relative slot from a matching log is treated as contained,
+ * regardless of the requested ID's landmark component. */
+static MSTATUS
+CERT_STORE_mtcCaIdMatchesType(const ubyte *pRequestedId, ubyte4 requestedIdLen,
+                              const ubyte *pLeafCaId, ubyte4 leafCaIdLen,
+                              ubyte4 certType, ubyte4 leafLogNumber,
+                              intBoolean *pRetMatch)
+{
+    const ubyte *pSuffix;
+    ubyte4 suffixLen;
+    ubyte8 arc = 0;
+    ubyte8 logNum = 0;
+    sbyte4 cmpResult;
+
+    *pRetMatch = FALSE;
+
+    if ((requestedIdLen < leafCaIdLen) ||
+        (OK != DIGI_MEMCMP(pRequestedId, pLeafCaId, leafCaIdLen, &cmpResult)) ||
+        (0 != cmpResult))
+    {
+        return OK; /* different CA entirely */
+    }
+
+    pSuffix = pRequestedId + leafCaIdLen;
+    suffixLen = requestedIdLen - leafCaIdLen;
+
+    if (0 == suffixLen)
+    {
+        *pRetMatch = (CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE == certType);
+        return OK;
+    }
+
+    if (OK != CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &arc))
+    {
+        return OK; /* not a recognized MTC trust anchor ID suffix */
+    }
+
+    if (2 == arc)
+    {
+        /* a landmarkGroups(2) group ID always contains the standalone slot,
+         * regardless of its log/landmark components */
+        if (CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE == certType)
+        {
+            *pRetMatch = TRUE;
+            return OK;
+        }
+
+        if ((CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certType) &&
+            (OK == CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &logNum)))
+        {
+            *pRetMatch = ((ubyte4) logNum == leafLogNumber);
+        }
+    }
+    else if (1 == arc)
+    {
+        /* a specific landmark ID only contains a landmark-relative slot
+         * from the matching log */
+        if ((CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certType) &&
+            (OK == CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &logNum)))
+        {
+            *pRetMatch = ((ubyte4) logNum == leafLogNumber);
+        }
+    }
+
+    return OK;
+}
+
+/* Finds the identity whose MTC standalone/landmark leaf cert's trust anchor
+ * ID is contained in the given requested trust anchor ID (see
+ * CERT_STORE_mtcCaIdMatchesType); used by a server to pick which identity's
+ * chain to present after reading the client's trust_anchors extension.
+ * Every identity's MTC leaf cert(s) are checked, since the store does not
+ * index identities by the issuing CA ID. */
+MOC_EXTERN MSTATUS
+CERT_STORE_findIdentityByMtcCaId(const certStorePtr pCertStore,
+                                 const ubyte *pCaId, ubyte4 caIdLen,
+                                 ubyte4 certTypeFilter,
+                                 const ubyte4 *pAlgoIds, ubyte4 numAlgoIds,
+                                 struct AsymmetricKey **ppReturnIdentityKey,
+                                 struct SizedBuffer **ppRetCertificates,
+                                 sbyte4 *pRetNumCertificates,
+                                 ubyte4 *pRetCertType,
+                                 ubyte4 *pRetCertAlgoId)
+{
+    MSTATUS       status;
+    certStore*    pStore = (certStore *) pCertStore;
+    identityPair* pCurrent;
+    ubyte4        indexA, indexT, i, j;
+    const ubyte*  pLeafCaId;
+    ubyte4        leafCaIdLen;
+    ubyte4        mtcTypesBuf[2];
+    const ubyte4* pMtcTypes;
+    ubyte4        numMtcTypes;
+
+    status = ERR_NULL_POINTER;
+    if (NULL == pCertStore || NULL == pCaId || 0 == caIdLen)
+    {
+        goto exit;
+    }
+
+    if (NULL != ppReturnIdentityKey)
+        *ppReturnIdentityKey = NULL;
+    if (NULL != ppRetCertificates)
+        *ppRetCertificates = NULL;
+    if (NULL != pRetNumCertificates)
+        *pRetNumCertificates = 0;
+    if (NULL != pRetCertType)
+        *pRetCertType = CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE;
+    if (NULL != pRetCertAlgoId)
+        *pRetCertAlgoId = 0;
+
+    if (CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE != certTypeFilter &&
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK != certTypeFilter &&
+        CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE != certTypeFilter)
+    {
+        status = ERR_INVALID_ARG;
+        goto exit;
+    }
+
+    if (CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE == certTypeFilter)
+    {
+        /* no filter requested; check both MTC slots, standalone first */
+        mtcTypesBuf[0] = CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE;
+        mtcTypesBuf[1] = CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK;
+        pMtcTypes = mtcTypesBuf;
+        numMtcTypes = 2;
+    }
+    else
+    {
+        mtcTypesBuf[0] = certTypeFilter;
+        pMtcTypes = mtcTypesBuf;
+        numMtcTypes = 1;
+    }
+
+    for (indexA = 0; indexA < CERT_STORE_AUTH_TYPE_ARRAY_SIZE; indexA++)
+    {
+        for (indexT = 0; indexT < CERT_STORE_IDENTITY_TYPE_ARRAY_SIZE; indexT++)
+        {
+            pCurrent = pStore->pIdentityMatrixList[indexA][indexT];
+
+            while (NULL != pCurrent)
+            {
+                for (i = 0; i < numMtcTypes; i++)
+                {
+                    ubyte4 type = pMtcTypes[i];
+
+                    if (0 == pCurrent->numCertificate[type] || NULL == pCurrent->certificates[type])
+                    {
+                        continue;
+                    }
+
+                    if (OK != CERT_STORE_getMtcLeafIssuerCaId(
+                                  &pCurrent->certificates[type][0], &pLeafCaId, &leafCaIdLen))
+                    {
+                        continue;
+                    }
+
+                    {
+                        intBoolean idMatches = FALSE;
+                        ubyte4 leafLogNumber = 0;
+
+                        if (CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == type)
+                        {
+                            /* only needed to check a landmarkGroups/landmarks
+                             * suffix's log component below */
+                            (void) CERT_STORE_getMtcLeafLogNumber(
+                                &pCurrent->certificates[type][0], &leafLogNumber);
+                        }
+
+                        if ((OK != CERT_STORE_mtcCaIdMatchesType(
+                                      pCaId, caIdLen, pLeafCaId, leafCaIdLen,
+                                      type, leafLogNumber, &idMatches)) ||
+                            (FALSE == idMatches))
+                        {
+                            continue;
+                        }
+                    }
+
+                    if ((NULL != pAlgoIds) && (0 != numAlgoIds))
+                    {
+                        intBoolean algoMatch = FALSE;
+
+                        for (j = 0; j < numAlgoIds; j++)
+                        {
+                            /* certAlgoId never encodes a hash (it's shared
+                             * across all of an identity's cert-type slots);
+                             * ignore the hash byte on the candidate side too,
+                             * except for hybrid/qs which don't carry one */
+                            ubyte4 tempId;
+#ifdef __ENABLE_DIGICERT_PQC__
+                            if ((akt_hybrid != (pAlgoIds[j] >> 24)) && (akt_qs != (pAlgoIds[j] >> 24)))
+                            {
+                                tempId = pAlgoIds[j] & CERT_STORE_ALGO_ID_MASK_REMOVE_HASH_MASK;
+                            }
+                            else
+                            {
+                                tempId = pAlgoIds[j];
+                            }
+#else
+                            tempId = pAlgoIds[j] & CERT_STORE_ALGO_ID_MASK_REMOVE_HASH_MASK;
+#endif
+                            if (pCurrent->certAlgoId == tempId)
+                            {
+                                algoMatch = TRUE;
+                                break;
+                            }
+                        }
+
+                        if (FALSE == algoMatch)
+                            continue;
+                    }
+
+                    if (NULL != ppReturnIdentityKey)
+                        *ppReturnIdentityKey = &pCurrent->identityKey;
+                    if (NULL != ppRetCertificates)
+                        *ppRetCertificates = pCurrent->certificates[type];
+                    if (NULL != pRetNumCertificates)
+                        *pRetNumCertificates = pCurrent->numCertificate[type];
+                    if (NULL != pRetCertType)
+                        *pRetCertType = type;
+                    if (NULL != pRetCertAlgoId)
+                        *pRetCertAlgoId = pCurrent->certAlgoId;
+
+                    status = OK;
+                    goto exit;
+                }
+
+                pCurrent = pCurrent->pNextIdentityKeyPair;
+            }
+        }
+    }
+
+    status = ERR_CERT_NOT_FOUND;
+
+exit:
+    return status;
+}
+
+#endif /* __ENABLE_DIGICERT_MTC__ */
+
 static MSTATUS
 CERT_STORE_addToTrustHashTable(certStorePtr pCertStore,
                                const ubyte *pDerCert,
@@ -3477,6 +4889,30 @@ CERT_STORE_addToTrustHashTable(certStorePtr pCertStore,
     ubyte*          pCertClone = NULL;
     ubyte4          hashValue;
     MSTATUS         status = OK;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+    /* A Merkle Tree CA certificate (Section 5.5, draft-ietf-plants-merkle-tree-certs)
+     * is routed entirely to the MTC CA registry, keyed by CA ID, instead of
+     * the generic, full-DER trust point table below; its raw bytes are
+     * never needed again once its attributes are extracted.
+     * CERT_STORE_addMtcCaCertificate parses, validates, and registers the
+     * cert in one pass, and returns ERR_CERT_NO_EXTENSION_FOUND if pDerCert
+     * is not an MTC CA certificate, in which case we fall through below. */
+    status = CERT_STORE_addMtcCaCertificate(MOC_ASYM(0)
+                  pCertStore, pDerCert, derCertLength);
+
+    if (OK == status)
+    {
+        goto exit;
+    }
+
+    if (ERR_CERT_NO_EXTENSION_FOUND != status)
+    {
+        goto exit;
+    }
+
+    status = OK;
+#endif /* __ENABLE_DIGICERT_MTC__ */
 
     /* clone certificate */
     if (NULL == (pCertClone = (ubyte*) MALLOC(derCertLength)))
@@ -3615,6 +5051,7 @@ exit:
 
     return status;
 }
+
 
 
 /*------------------------------------------------------------------*/
@@ -4677,13 +6114,13 @@ extern MSTATUS CERT_STORE_findIdentityByAlias (
          */
         if (NULL != ppReturnIdentityKey)
           *ppReturnIdentityKey = &(pCurrent->identityKey);
-        if (0 != pCurrent->numCertificate)
+        if (0 != pCurrent->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL])
         {
           if (NULL != ppRetDerCert)
-            *ppRetDerCert = pCurrent->certificates->data;
+            *ppRetDerCert = pCurrent->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL]->data;
 
           if (NULL != pRetDerCertLength)
-            *pRetDerCertLength = pCurrent->certificates->length;
+            *pRetDerCertLength = pCurrent->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL]->length;
         }
 
         goto exit;
@@ -4778,7 +6215,7 @@ extern MSTATUS CERT_STORE_findIdentityByAliasAndAlgo (
           continue;
 
         /* Validate the keyUsage */
-        if (keyUsage != (pCurrent->certKeyUsage & keyUsage))
+        if (keyUsage != (pCurrent->certKeyUsage[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & keyUsage))
         {
             /* status still OK but output pointers will be NULL */
             goto exit;
@@ -4829,7 +6266,7 @@ extern MSTATUS CERT_STORE_findIdentityByAliasAndAlgo (
                     tempId = pSupportedSignAlgos[i];
                 }
 
-                if (pCurrent->signAlgoId == tempId)
+                if (pCurrent->signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] == tempId)
                 {
                     signAlgoOK = TRUE;
                     break;  /*inner while loop */
@@ -4845,13 +6282,13 @@ extern MSTATUS CERT_STORE_findIdentityByAliasAndAlgo (
             if (NULL != ppReturnIdentityKey)
                *ppReturnIdentityKey = &(pCurrent->identityKey);
 
-            if (0 != pCurrent->numCertificate)
+            if (0 != pCurrent->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL])
             {
                 if (NULL != ppRetCertificates)
-                    *ppRetCertificates = pCurrent->certificates;
+                    *ppRetCertificates = pCurrent->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
 
                 if (NULL != pRetNumCertificates)
-                    *pRetNumCertificates = pCurrent->numCertificate;
+                    *pRetNumCertificates = pCurrent->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
             }
 
             if (ppRetHint)
@@ -4907,18 +6344,22 @@ exit:
 static void CERT_STORE_freeIndentityPair(identityPair **ppIdentity)
 {
     sbyte4 k;
+    ubyte4 t;
 
     if (NULL != ppIdentity && NULL != *ppIdentity)
     {
         CRYPTO_uninitAsymmetricKey(&((*ppIdentity)->identityKey), NULL);
         DIGI_FREE((void **) &((*ppIdentity)->pAlias));
-        if (NULL != (*ppIdentity)->certificates)
+        for (t = 0; t < CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE; t++)
         {
-            for (k = 0; k < (*ppIdentity)->numCertificate; k++)
+            if (NULL != (*ppIdentity)->certificates[t])
             {
-                SB_Release(&((*ppIdentity)->certificates[k]));
+                for (k = 0; k < (*ppIdentity)->numCertificate[t]; k++)
+                {
+                    SB_Release(&((*ppIdentity)->certificates[t][k]));
+                }
+                FREE((*ppIdentity)->certificates[t]);
             }
-            FREE((*ppIdentity)->certificates);
         }
         FREE(*ppIdentity);
         *ppIdentity = NULL;
@@ -4944,6 +6385,13 @@ static MSTATUS CERT_STORE_updateIdentityByAliasEx (
     certStore *pStore = (certStore *)pCertStore;
     identityPair *pCurrent = NULL, *pNext, *pPrevious;
     identityPair **ppListHead;
+    ubyte4 certIndex = CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL;
+    ubyte4 certLen = 0;
+    ubyte4 i;
+    intBoolean inPlaceUpdateOK = FALSE;
+#ifdef __ENABLE_DIGICERT_CV_CERT__
+    byteBoolean isCvc = FALSE;
+#endif
 
     status = ERR_NULL_POINTER;
     if ( (NULL == pCertStore) || (NULL == pAlias) || (0 == aliasLen) ||
@@ -4984,6 +6432,186 @@ static MSTATUS CERT_STORE_updateIdentityByAliasEx (
                 pPrevious = pCurrent;
             }
         }
+    }
+
+    if (0 == cmpResult)
+    {
+        /* classify the new leaf cert into its identityCertTypes slot, the same
+         * way CERT_STORE_addGenericIdentity does */
+        for (i = 0; i < certChainCount; i++)
+        {
+            status = ASN1_getTagLen(0x30, pCertChain[i].data, pCertChain[i].length, &certLen);
+            if (OK == status)
+            {
+                pCertChain[i].length = certLen;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+                if (0 == i)
+                {
+                    MtcCertificateType mtcType = mtc_certType_none;
+                    MemFile mtcMf;
+                    CStream mtcCs;
+                    ASN1_ITEMPTR pMtcRoot = NULL;
+
+                    MF_attach(&mtcMf, pCertChain[0].length, pCertChain[0].data);
+                    CS_AttachMemFile(&mtcCs, &mtcMf);
+
+                    if ((OK == X509_parseCertificate(mtcCs, &pMtcRoot)) &&
+                        (OK == X509_getMtcCertificateType(ASN1_FIRST_CHILD(pMtcRoot), mtcCs, &mtcType)))
+                    {
+                        if (mtc_certType_standalone == mtcType)
+                            certIndex = CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE;
+                        else if (mtc_certType_landmarkRelative == mtcType)
+                            certIndex = CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK;
+                    }
+
+                    if (NULL != pMtcRoot)
+                        TREE_DeleteTreeItem((TreeItem *) pMtcRoot);
+                }
+#endif
+            }
+            else
+            {
+#ifdef __ENABLE_DIGICERT_CV_CERT__
+                if (0x7f == pCertChain[i].data[0])
+                {
+                    /* the in-place verification below only supports traditional
+                     * X.509, so a CVC chain always falls through to a full replace */
+                    isCvc = TRUE;
+                    status = OK;
+                }
+                else
+                {
+                    status = ERR_CERT_INVALID_STRUCT;
+                    goto exit;
+                }
+#else
+                status = ERR_CERT_INVALID_STRUCT;
+                goto exit;
+#endif
+            }
+        }
+
+        /* Try to verify the new chain against either the supplied key or the
+         * identity's existing key, without disturbing its other cert-type
+         * slots; only remove/replace the whole identity if that fails. */
+#ifdef __ENABLE_DIGICERT_CV_CERT__
+        if (FALSE == isCvc)
+#endif
+        {
+            identityPair    testIdentity;
+            SizedBuffer*    pNewCerts = NULL;
+            AsymmetricKey   newKey;
+            intBoolean      haveNewKey = FALSE;
+            intBoolean      isGood = FALSE;
+            ubyte4          keyType = 0;
+            sbyte4          k;
+            MSTATUS         trialStatus;
+
+            DIGI_MEMSET((ubyte *) &testIdentity, 0x00, sizeof(identityPair));
+
+            trialStatus = DIGI_CALLOC((void **) &pNewCerts, sizeof(SizedBuffer), certChainCount);
+
+            for (i = 0; (OK == trialStatus) && (i < certChainCount); i++)
+            {
+                trialStatus = SB_Allocate(&pNewCerts[i], pCertChain[i].length);
+                if (OK == trialStatus)
+                    DIGI_MEMCPY(pNewCerts[i].data, pCertChain[i].data, pCertChain[i].length);
+            }
+
+            if (OK == trialStatus)
+            {
+                testIdentity.certificates[certIndex] = pNewCerts;
+                testIdentity.numCertificate[certIndex] = certChainCount;
+
+                if (NULL != pKeyBlob)
+                {
+                    trialStatus = CRYPTO_initAsymmetricKey(&newKey);
+                    if (OK == trialStatus)
+                    {
+                        if ((0 == pKeyBlob[8]) && (0x01 < pKeyBlob[9]))
+                            trialStatus = SpecialMocAsymKeyDeserialize(pCertStore, pKeyBlob, keyBlobLen, &newKey);
+                        else
+                            trialStatus = KEYBLOB_extractKeyBlobEx(pKeyBlob, keyBlobLen, &newKey);
+                    }
+                    haveNewKey = (OK == trialStatus) ? TRUE : FALSE;
+                }
+
+                if (OK == trialStatus)
+                {
+                    testIdentity.identityKey = (TRUE == haveNewKey) ? newKey : pCurrent->identityKey;
+
+                    trialStatus = CERT_STORE_verifyCertWithAsymmetricKey(
+                        &testIdentity, certIndex, &keyType, &isGood);
+                }
+            }
+
+            /* CERT_STORE_verifyCertWithAsymmetricKey can return a positive,
+             * non-error status (e.g. leaked from a byte count on success);
+             * only a negative value is an actual error, per convention. */
+            if (!(OK > trialStatus) && (TRUE == isGood))
+            {
+                /* commit: swap in the new cert chain (and key, if replaced)
+                 * while leaving the rest of the identity untouched */
+                if (CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL == certIndex)
+                    CERT_STORE_removeIdentityPairFromCertHashTable(pCertStore, pCurrent);
+
+                if (NULL != pCurrent->certificates[certIndex])
+                {
+                    for (k = 0; k < pCurrent->numCertificate[certIndex]; k++)
+                        SB_Release(&pCurrent->certificates[certIndex][k]);
+                    FREE(pCurrent->certificates[certIndex]);
+                }
+
+                pCurrent->certificates[certIndex] = pNewCerts;
+                pCurrent->numCertificate[certIndex] = certChainCount;
+                pCurrent->certAlgoFlags[certIndex] = testIdentity.certAlgoFlags[certIndex];
+                pCurrent->signAlgoId[certIndex] = testIdentity.signAlgoId[certIndex];
+                pCurrent->certKeyUsage[certIndex] = testIdentity.certKeyUsage[certIndex];
+                pCurrent->certAlgoId = testIdentity.certAlgoId;
+
+                if (TRUE == haveNewKey)
+                {
+                    CRYPTO_uninitAsymmetricKey(&pCurrent->identityKey, NULL);
+                    pCurrent->identityKey = newKey;
+                }
+
+                if ((NULL != pExtData) && (NULL != pExtData->extDataFunc))
+                {
+                    pCurrent->extData.extDataFunc = pExtData->extDataFunc;
+                    pCurrent->extData.extDataIdentifier = pExtData->extDataIdentifier;
+                }
+
+                if (CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL == certIndex)
+                    CERT_STORE_addIdentityPairToCertHashTable(pCertStore, pCurrent);
+
+                inPlaceUpdateOK = TRUE;
+            }
+            else
+            {
+                /* either a resource/parsing error, or the new chain/key did not
+                 * verify against the existing identity: discard the trial data
+                 * and fall through to a full remove + add below */
+                if (NULL != pNewCerts)
+                {
+                    for (k = 0; k < certChainCount; k++)
+                    {
+                        if (NULL != pNewCerts[k].data)
+                            SB_Release(&pNewCerts[k]);
+                    }
+                    FREE(pNewCerts);
+                }
+
+                if (TRUE == haveNewKey)
+                    CRYPTO_uninitAsymmetricKey(&newKey, NULL);
+            }
+        }
+    }
+
+    if (TRUE == inPlaceUpdateOK)
+    {
+        status = OK;
+        goto exit;
     }
 
     if (0 == cmpResult)
@@ -5126,13 +6754,13 @@ MOC_EXTERN MSTATUS CERT_STORE_findIdentityByAliasEx (
          */
         if (NULL != ppReturnIdentityKey)
           *ppReturnIdentityKey = &(pCurrent->identityKey);
-        if (0 != pCurrent->numCertificate)
+        if (0 != pCurrent->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL])
         {
           if (NULL != ppRetCertificates)
-            *ppRetCertificates = pCurrent->certificates;
+            *ppRetCertificates = pCurrent->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
 
           if (NULL != pRetNumCertificates)
-            *pRetNumCertificates = pCurrent->numCertificate;
+            *pRetNumCertificates = pCurrent->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
         }
 
         goto exit;
@@ -5142,6 +6770,92 @@ MOC_EXTERN MSTATUS CERT_STORE_findIdentityByAliasEx (
 
   /* If we went through the entire list and found no match, we're done, no need
    * to do anything. We already init the return values to NULL/0.
+   */
+  status = OK;
+
+exit:
+
+  return (status);
+}
+
+/*------------------------------------------------------------------*/
+
+extern MSTATUS CERT_STORE_findIdentityByAliasCertTypes (
+  certStorePtr pCertStore,
+  ubyte *pAlias,
+  ubyte4 aliasLen,
+  struct AsymmetricKey **ppReturnIdentityKey,
+  struct SizedBuffer ***pppRetCertificates,
+  sbyte4 **ppRetNumCertificates
+  )
+{
+  MSTATUS status;
+  sbyte4 cmpResult;
+  ubyte4 indexA, indexT;
+  certStore *pStore = (certStore *)pCertStore;
+  identityPair *pCurrent, *pNext;
+
+  status = ERR_NULL_POINTER;
+  if ( (NULL == pCertStore) || (NULL == pAlias) || (0 == aliasLen)  )
+    goto exit;
+
+  /* Init the returns to NULL.
+   */
+  if (NULL != ppReturnIdentityKey)
+    *ppReturnIdentityKey = NULL;
+
+  if (NULL != pppRetCertificates)
+    *pppRetCertificates = NULL;
+
+  if (NULL != ppRetNumCertificates)
+    *ppRetNumCertificates = NULL;
+
+  /* Cycle through all the identity pairs. Check for the alias. If it is there,
+   * return the key and references to the per-cert-type certificates/count arrays.
+   */
+  for (indexA = 0; indexA < CERT_STORE_AUTH_TYPE_ARRAY_SIZE; ++indexA)
+  {
+    for (indexT = 0; indexT < CERT_STORE_IDENTITY_TYPE_ARRAY_SIZE; ++indexT)
+    {
+      pNext = pStore->pIdentityMatrixList[indexA][indexT];
+
+      while (NULL != pNext)
+      {
+        pCurrent = pNext;
+        pNext = pCurrent->pNextIdentityKeyPair;
+
+        /* Check the alias in this entry. Is it the same?
+         */
+        if (pCurrent->aliasLen != aliasLen)
+          continue;
+
+        status = DIGI_MEMCMP (
+          (void *)(pCurrent->pAlias), (void *)pAlias, aliasLen, &cmpResult);
+        if (OK != status)
+          goto exit;
+
+        if (0 != cmpResult)
+          continue;
+
+        /* We have a match.
+         */
+        if (NULL != ppReturnIdentityKey)
+          *ppReturnIdentityKey = &(pCurrent->identityKey);
+
+        /* caller indexes the returned arrays by enum identityCertTypes */
+        if (NULL != pppRetCertificates)
+          *pppRetCertificates = pCurrent->certificates;
+
+        if (NULL != ppRetNumCertificates)
+          *ppRetNumCertificates = pCurrent->numCertificate;
+
+        goto exit;
+      }
+    }
+  }
+
+  /* If we went through the entire list and found no match, we're done, no need
+   * to do anything. We already init the return values to NULL.
    */
   status = OK;
 
@@ -5179,10 +6893,10 @@ CERT_STORE_findIdentityByTypeFirst(const certStorePtr pCertStore,
             *ppRetIdentityKey  = &(pIdentityPair->identityKey);
 
         if (ppRetDerCert)
-            *ppRetDerCert      = pIdentityPair->numCertificate > 0? pIdentityPair->certificates[0].data : NULL;
+            *ppRetDerCert      = pIdentityPair->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] > 0? pIdentityPair->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][0].data : NULL;
 
         if (pRetDerCertLength)
-            *pRetDerCertLength = pIdentityPair->numCertificate > 0? pIdentityPair->certificates[0].length : 0;
+            *pRetDerCertLength = pIdentityPair->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] > 0? pIdentityPair->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][0].length : 0;
     }
     else
     {
@@ -5255,12 +6969,12 @@ CERT_STORE_findIdentityByTypeNext(const certStorePtr pCertStore,
 
         if (ppRetDerCert)
         {
-            *ppRetDerCert      = pIdentityPair->numCertificate > 0? pIdentityPair->certificates[0].data : NULL;
+            *ppRetDerCert      = pIdentityPair->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] > 0? pIdentityPair->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][0].data : NULL;
         }
 
         if (pRetDerCertLength)
         {
-            *pRetDerCertLength = pIdentityPair->numCertificate > 0? pIdentityPair->certificates[0].length : 0;
+            *pRetDerCertLength = pIdentityPair->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] > 0? pIdentityPair->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL][0].length : 0;
         }
     }
 
@@ -5366,15 +7080,15 @@ CERT_STORE_findIdentityCertChainFirstEx(const certStorePtr pCertStore,
     while (pIdentityPair)
     {
         /* check whether the cert algos flags falls into the supported algo flags */
-        if ((keyUsage == (pIdentityPair->certKeyUsage & keyUsage)) &&
-            (pIdentityPair->certAlgoFlags & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_SIGNKEYTYPE) &&
-            (pIdentityPair->certAlgoFlags & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_HASHALGO) &&
-            ( !(pIdentityPair->certAlgoFlags & CERT_STORE_ALGO_FLAG_ECCURVES) ||
-             (pIdentityPair->certAlgoFlags & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_ECCURVES)) )
+        if ((keyUsage == (pIdentityPair->certKeyUsage[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & keyUsage)) &&
+            (pIdentityPair->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_SIGNKEYTYPE) &&
+            (pIdentityPair->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_HASHALGO) &&
+            ( !(pIdentityPair->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & CERT_STORE_ALGO_FLAG_ECCURVES) ||
+             (pIdentityPair->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_ECCURVES)) )
         {
             *ppRetIdentityKey       = &pIdentityPair->identityKey;
-            *ppRetCertificates      = pIdentityPair->certificates;
-            *pRetNumberCertificate  = pIdentityPair->numCertificate;
+            *ppRetCertificates      = pIdentityPair->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
+            *pRetNumberCertificate  = pIdentityPair->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
             break;
         }
         pIdentityPair = pIdentityPair->pNextIdentityKeyPair;
@@ -5432,15 +7146,15 @@ CERT_STORE_findIdentityCertChainNextEx(const certStorePtr pCertStore,
     while (NULL != pIdentityPair)
     {
         /* check whether the cert algos flags falls into the supported algo flags */
-        if ((keyUsage == (pIdentityPair->certKeyUsage & keyUsage)) &&
-            (pIdentityPair->certAlgoFlags & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_SIGNKEYTYPE) &&
-            (pIdentityPair->certAlgoFlags & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_HASHALGO) &&
-            ( !(pIdentityPair->certAlgoFlags & CERT_STORE_ALGO_FLAG_ECCURVES) ||
-             (pIdentityPair->certAlgoFlags & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_ECCURVES)) )
+        if ((keyUsage == (pIdentityPair->certKeyUsage[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & keyUsage)) &&
+            (pIdentityPair->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_SIGNKEYTYPE) &&
+            (pIdentityPair->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_HASHALGO) &&
+            ( !(pIdentityPair->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & CERT_STORE_ALGO_FLAG_ECCURVES) ||
+             (pIdentityPair->certAlgoFlags[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & supportedAlgoFlags & CERT_STORE_ALGO_FLAG_ECCURVES)) )
         {
             *ppRetIdentityKey       = &pIdentityPair->identityKey;
-            *ppRetCertificates      = pIdentityPair->certificates;
-            *pRetNumberCertificate  = pIdentityPair->numCertificate;
+            *ppRetCertificates      = pIdentityPair->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
+            *pRetNumberCertificate  = pIdentityPair->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
             break;
         }
         pIdentityPair = pIdentityPair->pNextIdentityKeyPair;
@@ -5499,7 +7213,7 @@ extern MSTATUS CERT_STORE_findIdentityCertChainFirstFromList(
     while (pIdentityPair)
     {
         /* check first the keyUsage */
-        if (keyUsage == (pIdentityPair->certKeyUsage & keyUsage))
+        if (keyUsage == (pIdentityPair->certKeyUsage[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & keyUsage))
         {
             certAlgoOK = FALSE;
             signAlgoOK = FALSE;
@@ -5556,7 +7270,7 @@ extern MSTATUS CERT_STORE_findIdentityCertChainFirstFromList(
                         tempId = pSupportedSignAlgoIds[i];
                     }
 
-                    if (pIdentityPair->signAlgoId == tempId)
+                    if (pIdentityPair->signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] == tempId)
                     {
                         signAlgoOK = TRUE;
                         break;  /*inner while loop */
@@ -5569,8 +7283,8 @@ extern MSTATUS CERT_STORE_findIdentityCertChainFirstFromList(
             if (certAlgoOK && signAlgoOK)
             {
                 *ppRetIdentityKey       = &pIdentityPair->identityKey;
-                *ppRetCertificates      = pIdentityPair->certificates;
-                *pRetNumberCertificate  = pIdentityPair->numCertificate;
+                *ppRetCertificates      = pIdentityPair->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
+                *pRetNumberCertificate  = pIdentityPair->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
 
                 break; /* outer while loop */
             }
@@ -5633,7 +7347,7 @@ extern MSTATUS CERT_STORE_findIdentityCertChainNextFromList(
     while (pIdentityPair)
     {
         /* check first the keyUsage */
-        if (keyUsage == (pIdentityPair->certKeyUsage & keyUsage))
+        if (keyUsage == (pIdentityPair->certKeyUsage[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] & keyUsage))
         {
             certAlgoOK = FALSE;
             signAlgoOK = FALSE;
@@ -5690,7 +7404,7 @@ extern MSTATUS CERT_STORE_findIdentityCertChainNextFromList(
                         tempId = pSupportedSignAlgoIds[i];
                     }
 
-                    if (pIdentityPair->signAlgoId == tempId)
+                    if (pIdentityPair->signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL] == tempId)
                     {
                         signAlgoOK = TRUE;
                         break;  /*inner while loop */
@@ -5703,8 +7417,8 @@ extern MSTATUS CERT_STORE_findIdentityCertChainNextFromList(
             if (certAlgoOK && signAlgoOK)
             {
                 *ppRetIdentityKey       = &pIdentityPair->identityKey;
-                *ppRetCertificates      = pIdentityPair->certificates;
-                *pRetNumberCertificate  = pIdentityPair->numCertificate;
+                *ppRetCertificates      = pIdentityPair->certificates[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
+                *pRetNumberCertificate  = pIdentityPair->numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL];
                 break; /* outer while loop */
             }
         }

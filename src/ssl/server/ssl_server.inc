@@ -1835,6 +1835,36 @@ processClientHelloExtension(SSLSocket* pSSLSock, ubyte2 extensionType,
             }
         }
         break;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+        case tlsExt_trust_anchors:
+        {
+            sbyte4 trustAnchorListLen;
+
+            if ((!pSSLSock->isDTLS && pSSLSock->sslMinorVersion > TLS12_MINORVERSION) ||
+                (pSSLSock->isDTLS && pSSLSock->sslMinorVersion < DTLS12_MINORVERSION))
+            {
+                if (extensionSize < 2)
+                {
+                    status = ERR_SSL_EXTENSION_LENGTH;
+                    goto exit;
+                }
+
+                trustAnchorListLen = getShortValue(pExtension);
+                if (trustAnchorListLen + 2 != extensionSize)
+                {
+                    status = ERR_SSL_EXTENSION_LENGTH;
+                    goto exit;
+                }
+
+                /* just retain the CA ID list; it is iterated through later
+                 * in SSL_SOCK_setCertTLS13 */
+                pSSLSock->pTrustAnchorIds = pExtension + 2;
+                pSSLSock->trustAnchorIdsLength = trustAnchorListLen;
+            }
+        }
+        break;
+#endif
 #endif
 
 #if defined( __ENABLE_DIGICERT_SSL_ECDH_SUPPORT__) || \
@@ -3312,6 +3342,11 @@ processClientHello3(SSLSocket* pSSLSock)
 #ifdef __ENABLE_DIGICERT_TLS13__
     pSSLSock->isPSKSelected = 0;
     pSSLSock->roleSpecificInfo.server.receivedExtensions = TLS13_RESET_PRE_SHARED_KEY_EXT_RX(pSSLSock);
+#if defined(__ENABLE_DIGICERT_MTC__)
+    /* points into the previous ClientHello's buffer (e.g. before HRR) */
+    pSSLSock->pTrustAnchorIds = NULL;
+    pSSLSock->trustAnchorIdsLength = 0;
+#endif
 #endif
     /* RFC #8446, section 4.1.2 Client Hello:
       Because TLS 1.3 forbids renegotiation, if a server has negotiated 

@@ -3133,6 +3133,166 @@ exit:
 
 /*------------------------------------------------------------------*/
 
+extern MSTATUS
+X509_getMtcCertificateType(ASN1_ITEMPTR pCertificate, CStream s,
+                           MtcCertificateType *pType)
+{
+    MSTATUS      status;
+    ASN1_ITEMPTR pExtensions = NULL;
+    ASN1_ITEMPTR pMtcCaExtension = NULL;
+    ASN1_ITEMPTR pSignAlgoId;
+    ASN1_ITEMPTR pSignAlgoOID;
+    ASN1_ITEMPTR pSignature;
+    intBoolean   critical = 0;
+    const ubyte* pProof = NULL;
+    ubyte4       proofLen;
+    ubyte4       offset;
+    ubyte4       vecLen;
+
+    if (NULL == pCertificate || NULL == pType)
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    *pType = mtc_certType_none;
+
+    /* An MTC CA certificate (Section 5.5) is identified solely by the
+     * presence of the Merkle Tree CA extension; its own signature is an
+     * ordinary X.509 signature, or the certificate is unsigned (RFC 9925).
+     * Full validation (e.g. criticality) is left to the caller. */
+    if (OK > (status = X509_getCertificateExtensions(pCertificate, &pExtensions)))
+    {
+        goto exit;
+    }
+
+    if (NULL != pExtensions)
+    {
+        if (OK > (status = X509_getCertExtension(pExtensions, s,
+                                                  mtcCertificationAuthoritySHA256_OID,
+                                                  &critical, &pMtcCaExtension)))
+        {
+            goto exit;
+        }
+
+        if (NULL != pMtcCaExtension)
+        {
+            *pType = mtc_certType_ca;
+            status = OK;
+            goto exit;
+        }
+    }
+
+    /* Otherwise, an MTC leaf certificate (standalone or landmark-relative,
+     * Section 6.2) is identified by its signatureAlgorithm being
+     * id-alg-mtcProof instead of a normal signature algorithm. */
+    if (OK > (status = ASN1_GetNthChild(pCertificate, 2, &pSignAlgoId)))
+    {
+        goto exit;
+    }
+
+    if (NULL == pSignAlgoId ||
+        (pSignAlgoId->id & CLASS_MASK) != UNIVERSAL || pSignAlgoId->tag != SEQUENCE)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    pSignAlgoOID = ASN1_FIRST_CHILD(pSignAlgoId);
+    if (NULL == pSignAlgoOID ||
+        (pSignAlgoOID->id & CLASS_MASK) != UNIVERSAL || pSignAlgoOID->tag != OID)
+    {
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    status = ASN1_VerifyOID(pSignAlgoOID, s, mtcProof_OID);
+    if (ERR_FALSE == status)
+    {
+        /* not id-alg-mtcProof: a traditional, directly-signed certificate */
+        status = OK;
+        goto exit;
+    }
+    if (OK > status)
+        goto exit;
+
+    /* This is an MTC leaf certificate. The signatureValue bit string holds
+     * an MTCProof, which is TLS presentation-language encoded directly into
+     * the bits with no ASN.1 wrapping (Section 6.2). A standalone
+     * certificate (Section 6.3) carries one or more cosignatures in the
+     * trailing signatures<0..2^24-1> vector; a landmark-relative
+     * certificate (Section 6.4) carries none. */
+    if (OK > (status = X509_getSignatureItem(pCertificate, s, &pSignature)))
+    {
+        goto exit;
+    }
+
+    if (0 != pSignature->data.m_unusedBits)
+    {
+        /* MTCProof is byte-aligned; a fractional bit count cannot be valid */
+        status = ERR_CERT_INVALID_STRUCT;
+        goto exit;
+    }
+
+    pProof = (const ubyte*) CS_memaccess(s, pSignature->dataOffset, pSignature->length);
+    if (NULL == pProof)
+    {
+        status = ERR_MEM_;
+        goto exit;
+    }
+
+    proofLen = pSignature->length;
+    offset = 0;
+    status = ERR_CERT_INVALID_STRUCT;
+
+    /* extensions<0..2^16-1> */
+    if (offset + 2 > proofLen)
+        goto exit;
+    vecLen = ((ubyte4) pProof[offset] << 8) | pProof[offset + 1];
+    offset += 2;
+    if (offset + vecLen > proofLen)
+        goto exit;
+    offset += vecLen;
+
+    /* start (uint48) + end (uint48) */
+    if (offset + 12 > proofLen)
+        goto exit;
+    offset += 12;
+
+    /* inclusion_proof<0..2^16-1> */
+    if (offset + 2 > proofLen)
+        goto exit;
+    vecLen = ((ubyte4) pProof[offset] << 8) | pProof[offset + 1];
+    offset += 2;
+    if (offset + vecLen > proofLen)
+        goto exit;
+    offset += vecLen;
+
+    /* signatures<0..2^24-1> */
+    if (offset + 3 > proofLen)
+        goto exit;
+    vecLen = ((ubyte4) pProof[offset] << 16) | ((ubyte4) pProof[offset + 1] << 8) |
+             pProof[offset + 2];
+    offset += 3;
+    if (offset + vecLen > proofLen)
+        goto exit;
+
+    *pType = (0 == vecLen) ? mtc_certType_landmarkRelative : mtc_certType_standalone;
+    status = OK;
+
+exit:
+
+    if (NULL != pProof)
+    {
+        CS_stopaccess(s, pProof);
+    }
+
+    return status;
+}
+
+
+/*------------------------------------------------------------------*/
+
 #if defined(__ENABLE_DIGICERT_CRYPTO_INTERFACE__) && !defined(__DISABLE_DIGICERT_RSA__)
 extern MSTATUS
 X509_decryptRSASignatureBufferEx(MOC_RSA(hwAccelDescr hwAccelCtx) RSAKey* pRSAKey,

@@ -26,6 +26,7 @@
 #include "../../common/mrtos.h"
 #include "../parseasn1.h"
 #include "../oiddefs.h"
+#include "../oidutils.h"
 
 typedef struct DER_AddTime_Test_Data
 {
@@ -104,6 +105,145 @@ int derencoder_test_time()
     {
         retVal += derencoderTimeTest( i, mTimeTestData + i);
     }
+
+    return retVal;
+}
+
+/*----------------------------------------------------------------------*/
+
+/* relative OID {8571, 1}, base-128 subidentifiers 8571 -> {0xC2, 0x7B}, 1 -> {0x01}
+   (unlike an absolute OID, the first two arcs are not combined) */
+static const ubyte mRelOidPayload[] = { 0xC2, 0x7B, 0x01 };
+/* length-prefixed form (no tag), the format expected by ASN1_VerifyRelativeOID* */
+static const ubyte mWhichRelOid[]      = { 3, 0xC2, 0x7B, 0x01 };
+static const ubyte mWhichRelOidStart[] = { 2, 0xC2, 0x7B };
+static const sbyte mRelOidAtLimit[] =
+    "1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.268435456";
+static const sbyte mRelOidOverLimit[] =
+    "1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.268435456";
+
+int derencoder_test_relative_oid()
+{
+    int retVal = 0;
+    DER_ITEMPTR pRoot = 0, pSeq = 0, pOidDerItem = 0, pZeroLenItem = 0;
+    ubyte* buffer = 0;
+    ubyte4 bufferLen;
+    ubyte* zeroLenBuffer = 0;
+    ubyte4 zeroLenBufferLen;
+    MemFile mf, zeroLenMf;
+    CStream cs, zeroLenCs;
+    ASN1_ITEMPTR pASN1 = 0, pOuterSeqItem, pInnerSeqItem, pOidItem, pFoundChild = 0;
+    ASN1_ITEMPTR pZeroLenASN1 = 0, pZeroLenOidItem;
+    ASN1_ITEMPTR* pSearchResults = 0;
+    ubyte* encodedOid = 0;
+    byteBoolean wildCard;
+    sbyte4 resCmp;
+
+    /* build SEQUENCE { SEQUENCE { RELATIVE-OID } } so ASN1_GetChildWithRelativeOID
+       can be exercised the same way ASN1_GetChildWithOID is used for AlgorithmIdentifiers */
+    retVal += UNITTEST_STATUS( 0, DER_AddSequence( NULL, &pRoot));
+    retVal += UNITTEST_STATUS( 0, DER_AddSequence( pRoot, &pSeq));
+    retVal += UNITTEST_STATUS( 0, DER_AddRelativeOID( pSeq, mWhichRelOid, &pOidDerItem));
+
+    UNITTEST_STATUS_GOTO( 0, DER_Serialize( pRoot, &buffer, &bufferLen), retVal, exit);
+
+    /* verify it can be parsed back */
+    MF_attach( &mf, bufferLen, buffer);
+    CS_AttachMemFile( &cs, &mf);
+
+    UNITTEST_STATUS_GOTO( 0, ASN1_Parse( cs, &pASN1), retVal, exit);
+
+    pOuterSeqItem = ASN1_FIRST_CHILD( pASN1);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 0, pOuterSeqItem), retVal, exit);
+
+    pInnerSeqItem = ASN1_FIRST_CHILD( pOuterSeqItem);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 0, pInnerSeqItem), retVal, exit);
+
+    pOidItem = ASN1_FIRST_CHILD( pInnerSeqItem);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 0, pOidItem), retVal, exit);
+
+    /* the parser must recognize the RELATIVE-OID tag instead of erroring out */
+    retVal += UNITTEST_STATUS( 0, ASN1_VerifyType( pOidItem, RELATIVE_OID));
+    retVal += UNITTEST_INT( 0, pOidItem->length, sizeof(mRelOidPayload));
+
+    DIGI_MEMCMP( buffer + pOidItem->dataOffset, mRelOidPayload, pOidItem->length, &resCmp);
+    retVal += UNITTEST_INT( 0, resCmp, 0);
+
+    /* full match and "start" (prefix) match */
+    retVal += UNITTEST_STATUS( 0, ASN1_VerifyRelativeOID( pOidItem, cs, mWhichRelOid));
+    retVal += UNITTEST_STATUS( 0, ASN1_VerifyRelativeOIDStart( pOidItem, cs, mWhichRelOidStart));
+
+    /* an absolute-OID verify must not match a RELATIVE-OID item (different tag) */
+    retVal += UNITTEST_TRUE( 0, ERR_FALSE == ASN1_VerifyOID( pOidItem, cs, mWhichRelOid));
+
+    /* find the RELATIVE-OID through its enclosing SEQUENCE */
+    retVal += UNITTEST_STATUS( 0, ASN1_GetChildWithRelativeOID( pOuterSeqItem, cs, mWhichRelOid,
+                                                                &pFoundChild));
+    retVal += UNITTEST_TRUE( 0, pFoundChild == pOidItem);
+
+    /* search the whole tree by dotted string */
+    UNITTEST_STATUS_GOTO( 0, ASN1_RelativeOIDSearch( pOuterSeqItem, cs, "8571.1", &pSearchResults),
+                          retVal, exit);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 0, pSearchResults[0]), retVal, exit);
+    retVal += UNITTEST_TRUE( 0, pSearchResults[0] == pOidItem);
+    retVal += UNITTEST_TRUE( 0, pSearchResults[1] == 0);
+    FREE(pSearchResults); pSearchResults = 0;
+
+    retVal += UNITTEST_TRUE( 0, ERR_BUFFER_OVERFLOW ==
+        ASN1_RelativeOIDSearch( pOuterSeqItem, cs, mRelOidOverLimit, &pSearchResults));
+    retVal += UNITTEST_TRUE( 0, NULL == pSearchResults);
+
+    /* BEREncodeRelativeOID: dotted string -> tag 0x0D + length-prefixed encoding */
+    retVal += UNITTEST_STATUS( 0, BEREncodeRelativeOID( "8571.1", &wildCard, &encodedOid));
+    retVal += UNITTEST_TRUE( 0, FALSE == wildCard);
+    retVal += UNITTEST_INT( 0, encodedOid[0], RELATIVE_OID);
+    retVal += UNITTEST_INT( 0, encodedOid[1], sizeof(mRelOidPayload));
+    DIGI_MEMCMP( encodedOid + 2, mRelOidPayload, sizeof(mRelOidPayload), &resCmp);
+    retVal += UNITTEST_INT( 0, resCmp, 0);
+    FREE(encodedOid); encodedOid = 0;
+
+    /* wildcard trailing arc should only encode what precedes the '*' */
+    retVal += UNITTEST_STATUS( 0, BEREncodeRelativeOID( "8571.*", &wildCard, &encodedOid));
+    retVal += UNITTEST_TRUE( 0, TRUE == wildCard);
+    retVal += UNITTEST_INT( 0, encodedOid[1], 2);
+    DIGI_MEMCMP( encodedOid + 2, mRelOidPayload, 2, &resCmp);
+    retVal += UNITTEST_INT( 0, resCmp, 0);
+    FREE(encodedOid); encodedOid = 0;
+
+    UNITTEST_STATUS_GOTO( 0, BEREncodeRelativeOID( mRelOidAtLimit, &wildCard, &encodedOid),
+                          retVal, exit);
+    retVal += UNITTEST_INT( 0, encodedOid[1], 30);
+    FREE(encodedOid); encodedOid = 0;
+    retVal += UNITTEST_TRUE( 0, ERR_BUFFER_OVERFLOW ==
+        BEREncodeRelativeOID( mRelOidOverLimit, &wildCard, &encodedOid));
+
+    /* a RELATIVE-OID with no arcs is a legal zero-length encoding, round-trip it too */
+    retVal += UNITTEST_STATUS( 0, DER_AddItem( NULL, RELATIVE_OID, 0, NULL, &pZeroLenItem));
+    UNITTEST_STATUS_GOTO( 0, DER_Serialize( pZeroLenItem, &zeroLenBuffer, &zeroLenBufferLen),
+                          retVal, exit);
+
+    MF_attach( &zeroLenMf, zeroLenBufferLen, zeroLenBuffer);
+    CS_AttachMemFile( &zeroLenCs, &zeroLenMf);
+
+    UNITTEST_STATUS_GOTO( 0, ASN1_Parse( zeroLenCs, &pZeroLenASN1), retVal, exit);
+
+    pZeroLenOidItem = ASN1_FIRST_CHILD( pZeroLenASN1);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 0, pZeroLenOidItem), retVal, exit);
+
+    retVal += UNITTEST_STATUS( 0, ASN1_VerifyType( pZeroLenOidItem, RELATIVE_OID));
+    retVal += UNITTEST_INT( 0, pZeroLenOidItem->length, 0);
+
+exit:
+
+    FREE(encodedOid);
+    FREE(pSearchResults);
+    FREE(buffer);
+    FREE(zeroLenBuffer);
+
+    TREE_DeleteTreeItem( (TreeItem*) pRoot);
+    TREE_DeleteTreeItem( (TreeItem*) pASN1);
+    TREE_DeleteTreeItem( (TreeItem*) pZeroLenItem);
+    TREE_DeleteTreeItem( (TreeItem*) pZeroLenASN1);
 
     return retVal;
 }

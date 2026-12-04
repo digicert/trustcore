@@ -52,6 +52,7 @@ function show_usage
   echo "   --arc4            - Build with ARC4"
   echo "   --proxy           - Build with http proxy support"
   echo "   --cvc             - Build with cvc certificates"
+  echo "   --mtc             - Enable MTC specific build options."
   echo ""
   exit -1
 }
@@ -309,6 +310,10 @@ do
         --cvc)
             echo "Build with cv certificate support"
             BUILD_OPTIONS+=" -DCM_ENABLE_CVC=ON"
+            ;;
+        --mtc)
+            echo "Build with MTC specific options"
+            BUILD_OPTIONS+=" -DCM_ENABLE_MTC=ON"
             ;;
         --enable-pc)
             echo "Build with Certificate/CSR printing enabled"

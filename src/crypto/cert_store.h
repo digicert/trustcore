@@ -237,11 +237,183 @@ enum identityTypes
 
 /*------------------------------------------------------------------*/
 
+enum identityCertTypes
+{
+    CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL   = 0,
+    CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE               = 1,
+    CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK                 = 2,
+    CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE                   = 3     /* needs to be last */
+};
+
+/*------------------------------------------------------------------*/
+
 struct AsymmetricKey;
 struct certStore;
 struct SizedBuffer;
 
 typedef struct certStore* certStorePtr;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+/**
+ * The minimal set of attributes a relying party needs from an MTC CA
+ * certificate (draft-ietf-plants-merkle-tree-certs Section 7.1). Once
+ * extracted and validated, the raw CA certificate is not needed again to
+ * verify MTC leaf certificates issued by this CA.
+ */
+typedef struct MtcCaInfo
+{
+    ubyte4               hashAlgo;      /* issuance log hash algorithm, e.g. ht_sha256 */
+    ubyte*               pCaId;         /* CA ID, RELATIVE-OID octets */
+    ubyte4               caIdLen;
+    struct AsymmetricKey *pCosignerKey; /* CA cosigner public key */
+    ubyte                minSerial[8];  /* big-endian, left-padded */
+    ubyte                maxSerial[8];  /* big-endian, left-padded */
+} MtcCaInfo;
+
+/**
+ * Extract the attributes needed to trust an MTC CA from an already-validated
+ * MTC CA certificate (see the critical Merkle Tree CA extension checks
+ * performed internally by CERT_STORE_addToTrustHashTable). The caller owns
+ * the returned MtcCaInfo and must release it with CERT_STORE_freeMtcCaInfo.
+ *
+ * @param pDerCert       DER-encoded MTC CA certificate.
+ * @param derCertLength  Length in bytes of pDerCert.
+ * @param ppRetInfo      On success, the extracted MtcCaInfo.
+ *
+ * @return     \c OK (0) if successful; otherwise a negative number error code.
+ */
+MOC_EXTERN MSTATUS
+CERT_STORE_extractMtcCaInfo(MOC_ASYM(hwAccelDescr hwAccelCtx)
+                            const ubyte *pDerCert, ubyte4 derCertLength,
+                            MtcCaInfo **ppRetInfo);
+
+MOC_EXTERN MSTATUS
+CERT_STORE_freeMtcCaInfo(MtcCaInfo **ppInfo);
+
+/**
+ * Validate an MTC CA certificate (Section 5.5) and register its attributes
+ * in the store's MTC CA registry, keyed by CA ID. Re-adding the same CA ID
+ * replaces the previously registered attributes. The raw certificate bytes
+ * are not retained; CERT_STORE_findMtcCaInfo is used to retrieve the
+ * registered attributes by CA ID.
+ *
+ * @param pCertStore     The certificate store to register the CA in.
+ * @param pDerCert       DER-encoded MTC CA certificate.
+ * @param derCertLength  Length in bytes of pDerCert.
+ *
+ * @return     \c OK (0) if successful; \c ERR_CERT_NO_EXTENSION_FOUND if
+ *             pDerCert is not an MTC CA certificate; otherwise a negative
+ *             number error code.
+ */
+MOC_EXTERN MSTATUS
+CERT_STORE_addMtcCaCertificate(MOC_ASYM(hwAccelDescr hwAccelCtx)
+                               certStorePtr pCertStore,
+                               const ubyte *pDerCert, ubyte4 derCertLength);
+
+/**
+ * Look up a previously registered MTC CA's attributes by CA ID. The returned
+ * MtcCaInfo is owned by the store and remains valid until the store is
+ * released or the CA ID is re-registered.
+ *
+ * @param pCertStore  The certificate store to search.
+ * @param pCaId       The CA ID (RELATIVE-OID octets) to look up.
+ * @param caIdLen     Length in bytes of pCaId.
+ * @param ppRetInfo   On success, the registered MtcCaInfo for this CA ID.
+ *
+ * @return     \c OK (0) if found; \c ERR_CERT_NOT_FOUND if no CA is
+ *             registered under this CA ID; otherwise a negative number
+ *             error code.
+ */
+MOC_EXTERN MSTATUS
+CERT_STORE_findMtcCaInfo(const certStorePtr pCertStore,
+                         const ubyte *pCaId, ubyte4 caIdLen,
+                         const MtcCaInfo **ppRetInfo);
+
+/**
+ * Iterate over every MTC CA registered in the store's MTC CA registry,
+ * returning one CA ID per call; this is used to enumerate the CA IDs to
+ * advertise in a trust_anchors-style extension (e.g. a TLS ClientHello).
+ * <p>Pass in \c *ppCookie and \c *pIndex as 0/NULL to start from the
+ * beginning. Each call advances the cookie/index for the next call. When
+ * there are no more entries, \c *ppRetCaId is set to \c NULL.
+ *
+ * @param pCertStore  The certificate store to traverse.
+ * @param ppCookie    Iteration state; pass the same pointer on every call.
+ * @param pIndex      Iteration state; pass the same pointer on every call.
+ * @param ppRetCaId   On success, the next CA ID (RELATIVE-OID octets), or
+ *                    \c NULL if there are no more entries.
+ * @param pRetCaIdLen On success, the length in bytes of \c *ppRetCaId.
+ *
+ * @return     \c OK (0) if successful; otherwise a negative number error code.
+ */
+MOC_EXTERN MSTATUS
+CERT_STORE_traverseMtcCaIds(const certStorePtr pCertStore,
+                            void **ppCookie, ubyte4 *pIndex,
+                            const ubyte **ppRetCaId, ubyte4 *pRetCaIdLen);
+
+/**
+ * Find the identity whose MTC standalone or landmark-relative leaf
+ * certificate's trust anchor ID is contained in the given requested trust
+ * anchor ID, per Section 8 of draft-ietf-plants-merkle-tree-certs and
+ * Section 5.3.1 of draft-ietf-tls-trust-anchor-ids. A bare CA ID (no
+ * suffix) only contains the standalone slot; a landmarkGroups(2) group ID
+ * (\c caID.2.N...) contains both the standalone slot and any
+ * landmark-relative slot from log \c N; a landmarks(1) ID (\c caID.1.N...)
+ * contains only a landmark-relative slot from log \c N. Individual landmark
+ * numbers are not tracked, so any landmark-relative slot from a matching
+ * log is treated as contained. This is used by a server, after reading the
+ * trust anchor IDs offered in a client's trust_anchors extension, to pick
+ * which of its own identities to present.
+ * <p>Every identity in the store is checked (there is no CA-ID index), so
+ * this call is O(identities). The function returns references to data
+ * inside the store; do not alter or free the returned key or certificates.
+ *
+ * @param pCertStore            The store to search.
+ * @param pCaId                 The requested trust anchor ID (RELATIVE-OID
+ *                              octets) to match; may be a bare CA ID or a
+ *                              CA ID with a landmarkGroups(2)/landmarks(1)
+ *                              suffix.
+ * @param caIdLen               Length in bytes of pCaId.
+ * @param certTypeFilter        Restrict the search to this slot, either
+ *                              \c CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE
+ *                              or \c CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK;
+ *                              pass \c CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE
+ *                              to check both (standalone first).
+ * @param pAlgoIds              If not NULL, the identity's key (shared across
+ *                              its cert-type slots) must match one of these
+ *                              cert-store algo ids (see \c CERT_STORE_ALGO_ID_SET_KEYTYPE
+ *                              and friends) for a match to be reported; pass
+ *                              NULL (with numAlgoIds 0) to skip this check.
+ * @param numAlgoIds            Number of entries in pAlgoIds.
+ * @param ppReturnIdentityKey   If not NULL, deposit a reference to the
+ *                              matching identity's key.
+ * @param ppRetCertificates     If not NULL, deposit a reference to the
+ *                              matching identity's cert chain (the
+ *                              MTC_STANDALONE or MTC_LANDMARK slot, per
+ *                              \c *pRetCertType).
+ * @param pRetNumCertificates   If not NULL, deposit the number of
+ *                              certificates in the returned chain.
+ * @param pRetCertType          If not NULL, deposit which slot matched:
+ *                              \c CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE
+ *                              or \c CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK.
+ * @param pRetCertAlgoId        If not NULL, deposit the matching identity's
+ *                              key algo id (its \c certAlgoId).
+ *
+ * @return     \c OK (0) if a match was found; \c ERR_CERT_NOT_FOUND if no
+ *             identity's MTC leaf cert was issued under this CA ID;
+ *             otherwise a negative number error code.
+ */
+MOC_EXTERN MSTATUS
+CERT_STORE_findIdentityByMtcCaId(const certStorePtr pCertStore,
+                                 const ubyte *pCaId, ubyte4 caIdLen,
+                                 ubyte4 certTypeFilter,
+                                 const ubyte4 *pAlgoIds, ubyte4 numAlgoIds,
+                                 struct AsymmetricKey **ppReturnIdentityKey,
+                                 struct SizedBuffer **ppRetCertificates,
+                                 sbyte4 *pRetNumCertificates,
+                                 ubyte4 *pRetCertType,
+                                 ubyte4 *pRetCertAlgoId);
+#endif /* __ENABLE_DIGICERT_MTC__ */
 
 #if defined(__ENABLE_DIGICERT_MINIMAL_CA__)
 struct certStoreIssuer;
@@ -479,6 +651,51 @@ MOC_EXTERN MSTATUS CERT_STORE_addIdentityWithCertificateChain (
   certStorePtr pCertStore,
   struct SizedBuffer *certificates,
   ubyte4 numCertificate,
+  const ubyte *pKeyBlob,
+  ubyte4 keyBlobLength
+  );
+
+typedef struct
+{
+  SizedBuffer *pCertificates;
+  ubyte4 numCertificates;
+} CertificateChainEntry;
+
+/**
+ * Add an identity backed by multiple, independently-classified certificate
+ * chains that all share the same optional key (e.g. a traditional X.509
+ * chain alongside MTC standalone and/or MTC landmark-relative chains for the
+ * same key).
+ * <p>Each entry's leaf certificate is parsed to determine which
+ * \c enum \c identityCertTypes slot it belongs in (traditional, MTC
+ * standalone, or MTC landmark-relative); two entries classifying to the same
+ * slot is an error.
+ *
+ * @ingroup cert_store_functions
+ * @flags
+ * To enable this function, the following flag must \b NOT be defined:
+ * + \c \__DISABLE_DIGICERT_CERTIFICATE_PARSING__
+ *
+ * @param pCertStore The cert store to which the entry will be added.
+ * @param pAlias The alias, or name of the entry. May be NULL.
+ * @param aliasLen The length, in bytes, of the alias.
+ * @param pCertEntry An array of certificate chains; each is classified from
+ * its leaf cert and stored in the matching \c identityCertTypes slot.
+ * @param numEntries The number of entries in \c pCertEntry.
+ * @param pKeyBlob If not NULL, the private key shared by every chain's leaf
+ * certificate, in Mocana key blob format.
+ * @param keyBlobLength The length, in bytes, of the key blob.
+ * @return     \c OK (0) if successful; otherwise a negative number error code
+ *             definition from merrors.h. To retrieve a string containing an
+ *             English text error identifier corresponding to the function's
+ *             returned error status, use the \c DISPLAY_ERROR macro.
+ */
+MOC_EXTERN MSTATUS CERT_STORE_addIdentityWithMultiCertificateChain(
+  certStorePtr pCertStore,
+  ubyte *pAlias,
+  ubyte4 aliasLen,
+  CertificateChainEntry *pCertEntry,
+  ubyte4 numEntries,
   const ubyte *pKeyBlob,
   ubyte4 keyBlobLength
   );
@@ -1060,6 +1277,56 @@ MOC_EXTERN MSTATUS CERT_STORE_findIdentityByAliasEx (
   struct AsymmetricKey **ppReturnIdentityKey,
   struct SizedBuffer **ppRetCertificates,
   ubyte4 *pRetNumCertificates
+  );
+
+/**
+ * Find the identity in the cert store associated with the given "alias", and
+ * return references to the per-cert-type certificates and certificate-count
+ * arrays (rather than just the \c CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL
+ * chain returned by \c CERT_STORE_findIdentityByAliasEx).
+ * <p>The function will look through the given store, and compare the alias in
+ * each entry with the one passed in. If it is the same, it will return the key
+ * and references to the identity's certificate arrays from that entry.
+ * <p>The function will return references to data inside the store, it will not
+ * build a new AsymmetricKey object, nor will it allocate memory for the
+ * certificates it returns. Do not alter or uninit the key, and do not alter or
+ * free the returned arrays.
+ * <p>If the function cannot find an entry with the given alias, it will set all
+ * the return args to NULL and return OK. That is, if it finds no entry, that is
+ * not an error, it simply indicates there is no entry with that alias.
+ * <p>Each returned array is indexed by \c enum \c identityCertTypes (e.g.
+ * \c CERT_STORE_IDENTITY_CERT_TYPE_TRADITIONAL, \c
+ * CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE, \c
+ * CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK), so the caller can retrieve the
+ * cert chain and chain length for whichever cert type it needs.
+ *
+ * @param pCertStore The store to search.
+ * @param pAlias The alias, or name of the entry, against which the cert will be
+ * made.
+ * @param aliasLen The length, in bytes, of the alias.
+ * @param ppReturnIdentityKey If not NULL, the address where the function will
+ * deposit a reference to the key object inside the cert store for the entry
+ * associated with the alias.
+ * @param pppRetCertificates If not NULL, the address where the function will
+ * deposit a reference to the identity's \c certificates array; index the
+ * result by \c enum \c identityCertTypes to get the \c SizedBuffer chain for a
+ * given cert type.
+ * @param ppRetNumCertificates If not NULL, the address where the function will
+ * deposit a reference to the identity's \c numCertificate array; index the
+ * result by \c enum \c identityCertTypes to get the chain length for a given
+ * cert type.
+ * @return     \c OK (0) if successful; otherwise a negative number error code
+ *             definition from merrors.h. To retrieve a string containing an
+ *             English text error identifier corresponding to the function's
+ *             returned error status, use the \c DISPLAY_ERROR macro.
+ */
+MOC_EXTERN MSTATUS CERT_STORE_findIdentityByAliasCertTypes (
+  certStorePtr pCertStore,
+  ubyte *pAlias,
+  ubyte4 aliasLen,
+  struct AsymmetricKey **ppReturnIdentityKey,
+  struct SizedBuffer ***pppRetCertificates,
+  sbyte4 **ppRetNumCertificates
   );
 
 MOC_EXTERN MSTATUS CERT_STORE_updateIdentityByAliasExtData (

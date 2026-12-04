@@ -487,6 +487,13 @@ enum tlsExtensionTypes
     tlsExt_postHandshakeAuth    = 49,
     tlsExt_signatureAlgorithmCerts  = 50,
     tlsExt_key_share = 51,
+#if defined(__ENABLE_DIGICERT_MTC__)
+    /* draft-ietf-tls-trust-anchor-ids: not yet IANA-assigned; 0xca34 matches
+     * BoringSSL/Chrome's current pre-standard codepoint (TLSEXT_TYPE_trust_anchors).
+     * NOTE: 65037 (0xfe0d) is NOT this extension - that is the real IANA
+     * codepoint for encrypted_client_hello (RFC 9849) and collides with ECH/GREASE-ECH. */
+    tlsExt_trust_anchors = 0xca34,
+#endif
 #endif
     tlsExt_nextProtocolNegotiation = 13172,
     tlsExt_innerApplication = 37703,

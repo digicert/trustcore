@@ -190,6 +190,7 @@ enum
   SSL_CTRL_SET_TLSEXT_TICKET_KEY_CB  = 72,
   SSL_CTRL_GET_RI_SUPPORT            = 76,
   SSL_CTRL_CLEAR_OPTIONS             = 77,
+  SSL_CTRL_CHAIN                     = 88,
   SSL_CTRL_CHAIN_CERT                = 89,
   SSL_CTRL_SET_SIGALGS               = 97,
   SSL_CTRL_SET_SIGALGS_LIST          = 98,
@@ -701,6 +702,14 @@ unsigned long SSL_clear_options(SSL *s, unsigned long op);
         SSL_CTX_ctrl(ctx, SSL_CTRL_CHAIN_CERT, 0, (char *)x509)
 #define SSL_CTX_add1_chain_cert(ctx,x509) \
         SSL_CTX_ctrl(ctx, SSL_CTRL_CHAIN_CERT, 1, (char *)x509)
+#define SSL_CTX_set0_chain(ctx, sk) \
+        SSL_CTX_ctrl(ctx, SSL_CTRL_CHAIN, 0, (char *)sk)
+#define SSL_CTX_set1_chain(ctx, sk) \
+        SSL_CTX_ctrl(ctx, SSL_CTRL_CHAIN, 1, (char *)sk)
+#define SSL_set0_chain(ssl, sk) \
+        SSL_ctrl(ssl, SSL_CTRL_CHAIN, 0, (char *)sk)
+#define SSL_set1_chain(ssl, sk) \
+        SSL_ctrl(ssl, SSL_CTRL_CHAIN, 1, (char *)sk)
 
 #define SSL_CTX_set1_sigalgs(ctx, slist, slistlen) \
         SSL_CTX_ctrl(ctx, SSL_CTRL_SET_SIGALGS, slistlen, (int *)(slist))
@@ -781,6 +790,16 @@ typedef sbyte4 (*serverPskSaveSessionCallbackFuncPtr)(sbyte4 connectionInstance,
 typedef struct ssl_conf_ctx_st SSL_CONF_CTX;
 
 #ifndef __DISABLE_DIGICERT_UNSUPPORTED_OPENSSL_FN__
+
+#if defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+MOC_EXTERN int SSL_CTX_compress_certs(SSL_CTX *ctx, int alg);
+/* Unsupported QUIC TLS entry points return 0 and raise ERR_R_UNSUPPORTED. */
+MOC_EXTERN int SSL_set_quic_tls_cbs(SSL *ssl, const OSSL_DISPATCH *cbs, void *arg);
+MOC_EXTERN int SSL_set_quic_tls_transport_params(SSL *ssl,
+                                               const unsigned char *params,
+                                               size_t params_len);
+MOC_EXTERN int SSL_set_quic_tls_early_data_enabled(SSL *ssl, int enabled);
+#endif
 
 MOC_EXTERN void SSL_set_bio(SSL *s, BIO *rbio, BIO *wbio);
 MOC_EXTERN BIO *SSL_get_rbio(const SSL *s);

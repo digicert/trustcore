@@ -9,6 +9,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 option(WITH_LOGGING "Build with logging enabled." OFF)
 
+# MTC build options
+option(ENABLE_MTC "Build MTC Example." OFF)
+
 # Crypto Interface Example options
 option(ENABLE_CI_EXAMPLE "Build Crypto Interface Example." OFF)
 
@@ -103,6 +106,10 @@ option(DISABLE_EDDSA_25519_SUPPORT "Disable Ed25519 support." OFF)
 option(DISABLE_ECDH_25519_SUPPORT "Disable ECDH with Curve25519 support." OFF)
 option(ENABLE_TAP "Enable TAP" OFF)
 option(ENABLE_FIPS "Build with FIPS enabled." OFF)
+
+if(ENABLE_MTC)
+  set(CM_ENABLE_MTC ON CACHE BOOL "Build with MTC support." FORCE)
+endif()
 
 if(ENABLE_CI_EXAMPLE OR ENABLE_SSH_CLIENT OR ENABLE_SSH_SERVER
     OR ENABLE_MQTT_CLIENT OR ENABLE_WEBSOCKET_SUPPORT OR ENABLE_NANOROOT
@@ -202,6 +209,7 @@ set(CM_ENABLE_CRYPTOINTERFACE ON CACHE BOOL "Build with crypto interface." FORCE
 set(CM_ENABLE_DEBUG ${WITH_LOGGING} CACHE BOOL "Build with logging enabled." FORCE)
 set(MACRO_SCRIPT ${CMAKE_SOURCE_DIR}/scripts/extract_define.py)
 set(COMPILE_COMMANDS_JSON ${CMAKE_BINARY_DIR}/compile_commands.json)
+set(MOPTIONS_CUSTOM_ALL_EXAMPLE_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_all_example.h)
 set(MOPTIONS_CUSTOM_CI_EXAMPLE_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_ci_example.h)
 set(MOPTIONS_CUSTOM_SSH_SERVER_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_ssh_server.h)
 set(MOPTIONS_CUSTOM_SSH_CLIENT_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_ssh_client.h)
@@ -305,6 +313,28 @@ endif()
 if(CM_ENABLE_SERVER_CERT_AUTH OR CM_ENABLE_CLIENT_CERT_AUTH)
   set(CM_ENABLE_X509_CERTS ON CACHE BOOL "Enable X.509 certificates support" FORCE)
 endif()
+
+# Recursively collects real buildsystem target names (some subdirs, e.g.
+# projects/crypto, don't define a target matching their directory name).
+function(get_all_targets out_var dir)
+  get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(_subdir ${_subdirs})
+    get_all_targets(_sub_targets "${_subdir}")
+    list(APPEND ${out_var} ${_sub_targets})
+  endforeach()
+  get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+  list(APPEND ${out_var} ${_targets})
+  set(${out_var} ${${out_var}} PARENT_SCOPE)
+endfunction()
+
+get_all_targets(_core_lib_targets "${CMAKE_SOURCE_DIR}")
+
+set(ALL_EXAMPLE_FILE ${CMAKE_BINARY_DIR}/all_example_macros.h)
+set(ALL_EXAMPLE_HEADER ${ALL_EXAMPLE_FILE})
+add_custom_target(overwrite_for_all_example
+  COMMAND ${CMAKE_COMMAND} -E copy ${ALL_EXAMPLE_HEADER} ${MOPTIONS_CUSTOM_ALL_EXAMPLE_FILE}
+  DEPENDS ${_core_lib_targets}
+)
 
 # Crypto Interface Example
 set(CI_EXAMPLE_HEADER "")
@@ -559,6 +589,15 @@ if(ENABLE_NANOSEC)
   endif()
 endif()
 
+# MTC sample
+if(ENABLE_MTC)
+  if(BUILD_SAMPLES)
+    add_subdirectory(samples/mtc)
+    add_dependencies(mtc_example overwrite_for_all_example)
+    target_compile_definitions(mtc_example PUBLIC -DMOPTIONS_CUSTOM_HEADER="${MOPTIONS_CUSTOM_ALL_EXAMPLE_FILE}")
+  endif()
+endif()
+
 # SCEP unit tests
 if(ENABLE_SCEP AND ENABLE_SCEP_UNITTEST)
     add_subdirectory(projects/scep_testunit)
@@ -584,6 +623,7 @@ endif()
 
 # generate both client and server macro headers
 set(_MACRO_OUTPUTS
+    ${ALL_EXAMPLE_HEADER}
     ${CI_EXAMPLE_HEADER}
     ${SSH_SERVER_HEADER}
     ${SSH_CLIENT_HEADER}
@@ -595,7 +635,7 @@ if(_MACRO_OUTPUTS)
   add_custom_command(
       OUTPUT ${_MACRO_OUTPUTS}
       COMMAND ${CMAKE_COMMAND} -E echo "Generating macros from compile_commands.json"
-      COMMAND ${Python3_EXECUTABLE} ${MACRO_SCRIPT} ${COMPILE_COMMANDS_JSON} ${CI_EXAMPLE_FILE} ${SSH_SERVER_FILE} ${SSH_CLIENT_FILE} ${MQTT_CLIENT_FILE} ${SSL_SERVER_FILE} ${SSL_CLIENT_FILE}
+      COMMAND ${Python3_EXECUTABLE} ${MACRO_SCRIPT} ${COMPILE_COMMANDS_JSON} ${ALL_EXAMPLE_FILE} ${CI_EXAMPLE_FILE} ${SSH_SERVER_FILE} ${SSH_CLIENT_FILE} ${MQTT_CLIENT_FILE} ${SSL_SERVER_FILE} ${SSL_CLIENT_FILE}
       DEPENDS ${COMPILE_COMMANDS_JSON} ${MACRO_SCRIPT}
       COMMENT "Extracting macros from compile_commands.json"
   )
