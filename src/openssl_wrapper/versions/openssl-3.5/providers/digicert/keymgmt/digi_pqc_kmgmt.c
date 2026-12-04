@@ -443,8 +443,7 @@ static int digiprov_pqc_get_params(void *key, OSSL_PARAM params[])
         }
     }
 
-    if (!digiprov_pqc_cid_is_mldsa(pKey->cid) &&
-        (p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_PRIV_KEY)) != NULL)
+    if ((p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_PRIV_KEY)) != NULL)
     {
         status = CRYPTO_INTERFACE_QS_getPrivateKeyAlloc((QS_CTX *) pKey->pKeyData, &pPri, &priLen);
         if (OK != status)
@@ -461,9 +460,11 @@ static int digiprov_pqc_get_params(void *key, OSSL_PARAM params[])
         }
     }
 
-    /* the SDK only stores ML-DSA private key material in seed form, matching export();
-       never answer PRIV_KEY for ML-DSA, its length check elsewhere expects the full
-       expanded key, not a 32-byte seed */
+    /* the SDK only stores ML-DSA private key material in seed form; export()'s
+       cross-provider PEM translate path uses the seed only (its own length check
+       expects the full expanded key, not a 32-byte seed), but get_params() must
+       still answer PRIV_KEY here too for same-provider consumers (e.g. this
+       connector's own ossl_QsPkeyToBlob) that fetch it directly */
     if (digiprov_pqc_cid_is_mldsa(pKey->cid) &&
         (p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_ML_DSA_SEED)) != NULL)
     {
@@ -529,12 +530,12 @@ static const OSSL_PARAM PQC_GETTABLE_PARAMS_BASE[] =
     OSSL_PARAM_END
 };
 
-/* get_params() never emits OSSL_PKEY_PARAM_PRIV_KEY for ML-DSA, only the seed */
 static const OSSL_PARAM PQC_GETTABLE_PARAMS_MLDSA[] =
 {
     OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_BITS, NULL),
     OSSL_PARAM_int(OSSL_PKEY_PARAM_MAX_SIZE, NULL),
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY, NULL, 0),
     OSSL_PARAM_END
