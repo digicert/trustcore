@@ -79,6 +79,11 @@ typedef int sbyte4;
 char portNumberString[PORTNUMBER_LEN+1] = "\0";
 char serverName[SERVER_NAME_LEN+1] = "\0";
 char certFile[CERT_MAX_LEN+1] = "\0";
+#if defined(__ENABLE_DIGICERT_MTC__)
+#define MAX_ADDITIONAL_CERTS 2
+static const char *additionalCertFiles[MAX_ADDITIONAL_CERTS];
+static unsigned int additionalCertCount = 0;
+#endif
 char cacertFile[CERT_MAX_LEN+1] = "\0";
 char keyFile[KEY_MAX_LEN+1] = "\0";
 char keyStoreFolder[CERT_MAX_LEN+1]       = "\0";
@@ -120,6 +125,9 @@ printUsage(char *program)
     (void) printf("    --ssl_servername <server_name>      SSL server name\n");
     (void) printf("    --ssl_certpath <path_to_files>      directory path to the cert files\n");
     (void) printf("    --ssl_server_cert <cert_name>       name of the server cert \n");
+#if defined(__ENABLE_DIGICERT_MTC__)
+    (void) printf("                                        repeat up to three times with the same key\n");
+#endif
     (void) printf("    --ssl_server_keyblob <blob_name>    name of the server keyblob\n");
     (void) printf("    --ssl_session_mode <copy|retain>    Session callback ownership mode\n");
 #if (defined(__ENABLE_DIGICERT_SSL_MUTUAL_AUTH_SUPPORT__) || defined(__ENABLE_DIGICERT_TLS13_POST_HANDSHAKE_AUTH__))
@@ -187,6 +195,10 @@ void printAllArguments()
     printf("serverName : %s\n", serverName);
     printf("portNumber : %d\n", sslsServerPort);
     printf("certFile : %s\n",   certFile);
+#if defined(__ENABLE_DIGICERT_MTC__)
+    for (unsigned int i = 0; i < additionalCertCount; i++)
+        printf("additional certFile : %s\n", additionalCertFiles[i]);
+#endif
     printf("keyFile : %s\n",    keyFile);
     printf("keyStoreFolder : %s\n", keyStoreFolder);
 #if (defined(__ENABLE_DIGICERT_SSL_MUTUAL_AUTH_SUPPORT__) || defined(__ENABLE_DIGICERT_TLS13_POST_HANDSHAKE_AUTH__))
@@ -274,6 +286,23 @@ int processArguments(int argc, char **argv)
                 break;
 
             case 'c':
+#if defined(__ENABLE_DIGICERT_MTC__)
+                if (strlen(optarg) > CERT_MAX_LEN)
+                {
+                    fprintf(stderr, "ERROR: certificate name is too long\n");
+                    return 1;
+                }
+                if (certPresent)
+                {
+                    if (additionalCertCount == MAX_ADDITIONAL_CERTS)
+                    {
+                        fprintf(stderr, "ERROR: at most three server certificates are supported\n");
+                        return 1;
+                    }
+                    additionalCertFiles[additionalCertCount++] = optarg;
+                    break;
+                }
+#endif
                 certPresent = 1;
                 strncpy(certFile, optarg, CERT_MAX_LEN);
                 break;
@@ -834,6 +863,10 @@ int main(int argc, char *argv[])
     size_t readbytes = 0;
     int s_server_session_id_context = 1;
     int option = 1;
+    int exitCode = 0;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    unsigned int certIndex;
+#endif
 
 #if (defined(__ENABLE_DIGICERT_TAP__) && !defined(__ENABLE_DIGICERT_TAP_EXTERN__))
     TAP_ErrorContext *pErrContext = NULL;
@@ -931,24 +964,69 @@ int main(int argc, char *argv[])
     }
 #endif
 
-    getFullPath(keyStoreFolder, certFile, &fullpath);
+    if (NULL == getFullPath(keyStoreFolder, certFile, &fullpath))
+    {
+        fprintf(stderr, "Error: cannot allocate certificate path\n");
+        exitCode = 1;
+        goto EXIT;
+    }
 
     if (1 != (status = SSL_CTX_use_certificate_file(ctx, fullpath, SSL_FILETYPE_PEM)))
     {
         printf("Error: SSL_CTX_use_certificate_file() failed | status = %d\n", status);
+        exitCode = 1;
         goto EXIT;
     }
 
     printf("Status after certificate_file : %d \n", status);
 
-    getFullPath(keyStoreFolder, keyFile, &fullpath);
+    if (NULL == getFullPath(keyStoreFolder, keyFile, &fullpath))
+    {
+        fprintf(stderr, "Error: cannot allocate private key path\n");
+        exitCode = 1;
+        goto EXIT;
+    }
 
     if(1 != (status = SSL_CTX_use_PrivateKey_file(ctx, fullpath, SSL_FILETYPE_PEM)))
     {
         printf("Error: SSL_CTX_use_PrivateKey_file() failed | status : %d\n", status);
+        exitCode = 1;
         goto EXIT;
     }
     printf("Status after PrivateKey_file : %d \n", status);
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+    for (certIndex = 0; certIndex < additionalCertCount; certIndex++)
+    {
+        if (NULL == getFullPath(keyStoreFolder, additionalCertFiles[certIndex], &fullpath))
+        {
+            fprintf(stderr, "Error: cannot allocate certificate path\n");
+            exitCode = 1;
+            goto EXIT;
+        }
+        if (1 != (status = SSL_CTX_use_certificate_file(ctx, fullpath, SSL_FILETYPE_PEM)))
+        {
+            fprintf(stderr, "Error: SSL_CTX_use_certificate_file() failed for %s | status = %d\n",
+                    additionalCertFiles[certIndex], status);
+            exitCode = 1;
+            goto EXIT;
+        }
+        if (NULL == getFullPath(keyStoreFolder, keyFile, &fullpath))
+        {
+            fprintf(stderr, "Error: cannot allocate private key path\n");
+            exitCode = 1;
+            goto EXIT;
+        }
+        if (1 != (status = SSL_CTX_use_PrivateKey_file(ctx, fullpath, SSL_FILETYPE_PEM)))
+        {
+            fprintf(stderr, "Error: SSL_CTX_use_PrivateKey_file() failed for %s | status = %d\n",
+                    additionalCertFiles[certIndex], status);
+            exitCode = 1;
+            goto EXIT;
+        }
+        printf("Loaded certificate and key: %s\n", additionalCertFiles[certIndex]);
+    }
+#endif
 
 #if (defined(__ENABLE_DIGICERT_SSL_MUTUAL_AUTH_SUPPORT__) || defined(__ENABLE_DIGICERT_TLS13_POST_HANDSHAKE_AUTH__))
     getFullPath(keyStoreFolder, cacertFile, &fullpath);
@@ -1260,5 +1338,5 @@ EXIT:
   if (outbio)
     BIO_free(outbio);
   free(fullpath);
-  return(0);
+  return exitCode;
 }

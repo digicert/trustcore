@@ -97,6 +97,9 @@ endif
 ifeq ($(0rtt),true)
     CFLAGS += -D__ENABLE_DIGICERT_TLS13_0RTT__
 endif
+ifeq ($(mtc),true)
+    CFLAGS += -D__ENABLE_DIGICERT_MTC__
+endif
 ifeq ($(ocsp),true)
     CFLAGS+= -D__ENABLE_DIGICERT_OCSP_EXAMPLE__
 endif

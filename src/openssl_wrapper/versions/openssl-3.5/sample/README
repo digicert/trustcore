@@ -135,6 +135,20 @@ Default SSL server build flags
   --ssl_server_cert <cert_name>
   --ssl_server_keyblob <blob_name>
 
+With an MTC-enabled connector and NanoSSL build, build the sample with
+`make -B mtc=true openssl_server` (or configure its CMake build with
+`-DCM_ENABLE_MTC=ON`). Repeat `--ssl_server_cert` up to three times to load
+traditional, standalone MTC and landmark-relative MTC certificates, in the
+specified order. All must match the key supplied by --ssl_server_keyblob.
+Paths are relative to --ssl_certpath, for example:
+
+  ./openssl_server --ssl_certpath /path/to/keystore \
+    --ssl_server_cert traditional.pem --ssl_server_cert standalone.pem \
+    --ssl_server_cert landmark.pem --ssl_server_keyblob server-key.pem
+
+Certificate selection and verification require a suitable TLS
+client and trust configuration.
+
 when mauth is enabled :
   --ssl_ca_cert <cert_name>
 
