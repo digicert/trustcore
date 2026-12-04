@@ -3138,7 +3138,6 @@ X509_getMtcCertificateType(ASN1_ITEMPTR pCertificate, CStream s,
                            MtcCertificateType *pType)
 {
     MSTATUS      status;
-    ASN1_ITEMPTR pTBSCertificate;
     ASN1_ITEMPTR pExtensions = NULL;
     ASN1_ITEMPTR pMtcCaExtension = NULL;
     ASN1_ITEMPTR pSignAlgoId;
@@ -3158,18 +3157,11 @@ X509_getMtcCertificateType(ASN1_ITEMPTR pCertificate, CStream s,
 
     *pType = mtc_certType_none;
 
-    pTBSCertificate = ASN1_FIRST_CHILD(pCertificate);
-    if (NULL == pTBSCertificate)
-    {
-        status = ERR_CERT_INVALID_STRUCT;
-        goto exit;
-    }
-
     /* An MTC CA certificate (Section 5.5) is identified solely by the
      * presence of the Merkle Tree CA extension; its own signature is an
      * ordinary X.509 signature, or the certificate is unsigned (RFC 9925).
      * Full validation (e.g. criticality) is left to the caller. */
-    if (OK > (status = X509_getCertificateExtensions(pTBSCertificate, &pExtensions)))
+    if (OK > (status = X509_getCertificateExtensions(pCertificate, &pExtensions)))
     {
         goto exit;
     }

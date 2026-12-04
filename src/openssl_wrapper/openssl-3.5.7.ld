@@ -524,6 +524,7 @@ OPENSSL_3.0.0 {
 
 OPENSSL_3.2.0 {
     global:
+        SSL_CTX_compress_certs;
         SSL_get0_group_name;
 } OPENSSL_3.0.0;
 
@@ -534,4 +535,8 @@ OPENSSL_3.4.0 {
 } OPENSSL_3.3.0;
 
 OPENSSL_3.5.0 {
+    global:
+        SSL_set_quic_tls_cbs;
+        SSL_set_quic_tls_transport_params;
+        SSL_set_quic_tls_early_data_enabled;
 } OPENSSL_3.4.0;

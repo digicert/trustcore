@@ -3342,6 +3342,11 @@ processClientHello3(SSLSocket* pSSLSock)
 #ifdef __ENABLE_DIGICERT_TLS13__
     pSSLSock->isPSKSelected = 0;
     pSSLSock->roleSpecificInfo.server.receivedExtensions = TLS13_RESET_PRE_SHARED_KEY_EXT_RX(pSSLSock);
+#if defined(__ENABLE_DIGICERT_MTC__)
+    /* points into the previous ClientHello's buffer (e.g. before HRR) */
+    pSSLSock->pTrustAnchorIds = NULL;
+    pSSLSock->trustAnchorIdsLength = 0;
+#endif
 #endif
     /* RFC #8446, section 4.1.2 Client Hello:
       Because TLS 1.3 forbids renegotiation, if a server has negotiated 
