@@ -489,3 +489,71 @@ exit:
 
     return retVal;
 }
+
+
+/*---------------------------------------------------------------------*/
+
+/* raw DER: RELATIVE-OID {8571, 1} (0D 03 C2 7B 01) followed by a sibling
+   INTEGER, used to check tag recognition, zero-length handling and that the
+   stream advances past the encoding correctly */
+int parseasn1_test_relative_oid()
+{
+    int retVal = 0;
+    MemFile mf;
+    CStream cs;
+    ASN1_ITEMPTR pRootItem = 0;
+    ASN1_ITEMPTR pSeqItem, pOidItem, pIntItem;
+    const ubyte mWhichRelOid[] = { 3, 0xC2, 0x7B, 0x01 };
+    static const ubyte mZeroLenRelOid[] = { RELATIVE_OID, 0x00 };
+    /* SEQUENCE { RELATIVE-OID {8571, 1}, INTEGER 5 } -- a root only supports a
+       single top-level item, so the sibling pair must live inside a SEQUENCE */
+    static const ubyte mRelOidWithSibling[] =
+        { (CONSTRUCTED|SEQUENCE), 0x08, RELATIVE_OID, 0x03, 0xC2, 0x7B, 0x01, INTEGER, 0x01, 0x05 };
+
+    /* a RELATIVE-OID with no arcs is a legal zero-length encoding */
+    MF_attach( &mf, sizeof(mZeroLenRelOid), (ubyte*) mZeroLenRelOid);
+    CS_AttachMemFile( &cs, &mf);
+
+    UNITTEST_STATUS_GOTO( 0, ASN1_Parse( cs, &pRootItem), retVal, exit);
+
+    pOidItem = ASN1_FIRST_CHILD( pRootItem);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 0, pOidItem), retVal, exit);
+
+    retVal += UNITTEST_STATUS( 0, ASN1_VerifyType( pOidItem, RELATIVE_OID));
+    retVal += UNITTEST_INT( 0, pOidItem->length, 0);
+
+    TREE_DeleteTreeItem( (TreeItem*) pRootItem);
+    pRootItem = 0;
+
+    /* RELATIVE-OID with content, followed by a sibling, to verify the parser
+       jumps over the encoding correctly instead of misreading the next tag */
+    MF_attach( &mf, sizeof(mRelOidWithSibling), (ubyte*) mRelOidWithSibling);
+    CS_AttachMemFile( &cs, &mf);
+
+    UNITTEST_STATUS_GOTO( 1, ASN1_Parse( cs, &pRootItem), retVal, exit);
+
+    pSeqItem = ASN1_FIRST_CHILD( pRootItem);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 1, pSeqItem), retVal, exit);
+
+    pOidItem = ASN1_FIRST_CHILD( pSeqItem);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 1, pOidItem), retVal, exit);
+
+    retVal += UNITTEST_STATUS( 1, ASN1_VerifyType( pOidItem, RELATIVE_OID));
+    retVal += UNITTEST_INT( 1, pOidItem->length, 3);
+    retVal += UNITTEST_STATUS( 1, ASN1_VerifyRelativeOID( pOidItem, cs, mWhichRelOid));
+
+    pIntItem = ASN1_NEXT_SIBLING( pOidItem);
+    UNITTEST_GOTO( UNITTEST_VALIDPTR( 1, pIntItem), retVal, exit);
+
+    retVal += UNITTEST_STATUS( 1, ASN1_VerifyInteger( pIntItem, 5));
+
+exit:
+
+    if ( pRootItem)
+    {
+        TREE_DeleteTreeItem( (TreeItem*) pRootItem);
+    }
+
+    return retVal;
+}
+

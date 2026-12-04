@@ -5872,7 +5872,12 @@ SSL_Settings_Ioctl(ubyte4 setting, void *value)
 #if ((defined(__ENABLE_DIGICERT_TLS13__)) && (defined(__ENABLE_DIGICERT_TLS13_PSK__)) && (defined(__ENABLE_DIGICERT_TLS13_0RTT__)))
         case SSL_SETTINGS_GET_RECV_MAX_EARLY_DATA:
         {
-            value = (void *)&pSSLSettings->recvEarlyDataSize;
+            if (NULL == value)
+            {
+                status = ERR_NULL_POINTER;
+                goto exit;
+            }
+            *(ubyte4 *)value = pSSLSettings->recvEarlyDataSize;
         }
         break;
 
@@ -6248,7 +6253,12 @@ SSL_ioctl(sbyte4 connectionInstance, ubyte4 setting, void *value)
             }
             case SSL_GET_MAX_EARLY_DATA:
             {
-                value = (void *)&pSSLSock->maxEarlyDataSize;
+                if (NULL == value)
+                {
+                    status = ERR_NULL_POINTER;
+                    goto exit;
+                }
+                *(ubyte4 *)value = pSSLSock->maxEarlyDataSize;
                 status = OK;
                 break;
             }
@@ -6268,7 +6278,12 @@ SSL_ioctl(sbyte4 connectionInstance, ubyte4 setting, void *value)
 #if defined(__ENABLE_DIGICERT_SSL_SERVER__)
             case SSL_GET_EARLY_DATA_STATUS:
             {
-                value = (void *)&pSSLSock->earlyDataExtAccepted;
+                if (NULL == value)
+                {
+                    status = ERR_NULL_POINTER;
+                    goto exit;
+                }
+                *(ubyte4 *)value = (ubyte4)pSSLSock->earlyDataExtAccepted;
                 status = OK;
                 break;
             }

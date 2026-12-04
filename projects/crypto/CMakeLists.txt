@@ -290,6 +290,11 @@ if(CM_ENABLE_OQS)
 endif()
 if(CM_ENABLE_CRYPTOINTERFACE)
     add_subdirectory(cryptointerface)
+    # cryptointerface locates nanocrypto by its output path. An explicit
+    # target dependency is needed on clean parallel builds (no file yet).
+    if(TARGET nanocrypto)
+        add_dependencies(cryptointerface nanocrypto)
+    endif()
 endif()
 if(CM_ENABLE_HW_ACCEL)
     add_subdirectory(hw_accel)

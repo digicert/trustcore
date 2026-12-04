@@ -602,6 +602,12 @@ typedef struct SSLSocket
 #if defined(__ENABLE_DIGICERT_TLS13__)
     ubyte4                          signatureAlgoCertListLength;
     ubyte*                          signatureAlgoCertList;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    /* trust_anchors ClientHello extension: points inside the received
+     * extension buffer, a concatenation of 1-byte-length-prefixed CA IDs */
+    ubyte4                          trustAnchorIdsLength;
+    ubyte*                          pTrustAnchorIds;
+#endif
 #endif
 
     ubyte2                          signatureAlgo;

@@ -59,6 +59,39 @@ These two layers are bound through indirect function pointers that are
 registered at library initialization time so that Mocana can improve libnanossl
 and libnanocrypto over time without impacting OpenSSL compatibility.
 
+The OpenSSL 3.5 compatibility layer exports SSL_CTX_compress_certs at symbol
+version OPENSSL_3.2.0 for binary compatibility. Certificate compression is not
+implemented: this stub always returns 0 (error) and records ERR_R_UNSUPPORTED
+in the OpenSSL error queue.
+
+For TCP TLS applications linked with OpenSSL 3.5 (including QUIC-enabled nginx
+builds), the shim also exports SSL_set_quic_tls_cbs,
+SSL_set_quic_tls_transport_params and SSL_set_quic_tls_early_data_enabled at
+OPENSSL_3.5.0. These are binary-compatibility entry points only: each returns 0
+and raises ERR_R_UNSUPPORTED. NanoSSL does not implement the QUIC TLS API.
+Do not configure QUIC/HTTP3 listeners with this shim. TCP TLS configuration and
+MTC/classic certificate selection must be tested separately; successful loading
+of these symbols is not proof of TLS or MTC interoperability.
+
+Early-data advertisement and the receive limit are separate. SSL_accept and
+SSL_acceptEx share one helper that passes only max_early_data to the native
+connection, and makes no native call when it is zero, so default contexts do
+not advertise early data and no-0RTT builds accept normally. recv_max_early_data
+is never used as the advertised limit.
+NanoSSL's receive limit is process-wide (default 16384 bytes, 0-RTT builds
+only). SSL_set_recv_max_early_data and SSL_get_recv_max_early_data set/read
+that process-wide limit, affecting every connection; SSL_CTX_set_recv_max_early_data
+only stores the CTX value. The max_early_data setters accept any value. With an
+SSL not yet handshaking they only store it; the native connection validates it
+(against the receive limit and 0-RTT support) at accept, so nonzero
+max_early_data on a no-0RTT build makes SSL_accept/SSL_acceptEx fail rather than
+the setter.
+
+For TLS1.3 server tickets, SSL_new inherits the CTX options. SSL_OP_NO_TICKET and
+per-CTX/per-SSL num_tickets=0 configure zero native tickets (including the zero
+ioctl, rather than leaving the native default two). Both accept paths share the
+same ticket-policy helper. Per-SSL option overrides remain possible explicitly.
+
 
 Building OpenSSL Compatibility Layer for NanoSSL
 ================================================

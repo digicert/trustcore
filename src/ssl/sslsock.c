@@ -6528,6 +6528,209 @@ exit_uninit:
 
 /*------------------------------------------------------------------*/
 
+/* Maps a TLS 1.3 signature_algorithms codepoint to the cert store key type
+ * and algo id used to search identities; returns ERR_INVALID_ARG for
+ * codepoints this build doesn't support so callers can skip them. */
+static MSTATUS SSL_SOCK_sigAlgToKeyTypeAndAlgoId(
+    ubyte2 sigAlg, ubyte4 *pKeyType, ubyte4 *pCertAlgoId)
+{
+    ubyte4 keyType = 0;
+    ubyte4 certAlgoId = 0;
+
+    switch (sigAlg)
+    {
+#ifndef __DISABLE_DIGICERT_ECC_P256__
+        case SSL_ECDSA_SECP256R1_SHA256:
+            keyType = akt_ecc;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc);
+            CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_P256);
+            break;
+#endif
+#ifndef __DISABLE_DIGICERT_ECC_P384__
+        case SSL_ECDSA_SECP384R1_SHA384:
+            keyType = akt_ecc;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc);
+            CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_P384);
+            break;
+#endif
+#ifndef __DISABLE_DIGICERT_ECC_P521__
+        case SSL_ECDSA_SECP521R1_SHA521:
+            keyType = akt_ecc;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc);
+            CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_P521);
+            break;
+#endif
+#ifdef __ENABLE_DIGICERT_ECC_EDDSA_25519__
+        case SSL_ED25519:
+            keyType = akt_ecc_ed;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc_ed);
+            CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_Ed25519);
+            break;
+#endif
+#ifdef __ENABLE_DIGICERT_ECC_EDDSA_448__
+        case SSL_ED448:
+            keyType = akt_ecc_ed;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc_ed);
+            CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_Ed448);
+            break;
+#endif
+#if (!defined(__DISABLE_DIGICERT_SSL_RSA_SUPPORT__) && defined(__ENABLE_DIGICERT_SSL_RSA_KEYEX_SUPPORT__)) && defined(__ENABLE_DIGICERT_PKCS1__)
+        case SSL_RSA_PSS_RSAE_SHA256:
+        case SSL_RSA_PSS_RSAE_SHA384:
+        case SSL_RSA_PSS_RSAE_SHA512:
+            keyType = akt_rsa;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_rsa);
+            break;
+        case SSL_RSA_PSS_PSS_SHA256:
+        case SSL_RSA_PSS_PSS_SHA384:
+        case SSL_RSA_PSS_PSS_SHA512:
+            keyType = akt_rsa_pss;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_rsa);
+            break;
+#endif
+#ifdef __ENABLE_DIGICERT_PQC__
+        case SSL_MLDSA_44_ECDSA_P256_SHA256:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_44);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_P256);
+            break;
+        case SSL_MLDSA_65_ECDSA_P384_SHA384:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_P384);
+            break;
+        case SSL_MLDSA_87_ECDSA_P384_SHA384:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_87);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_P384);
+            break;
+        case SSL_MLDSA_44_ED25519:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_44);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_Ed25519);
+            break;
+        case SSL_MLDSA_65_ED25519:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_Ed25519);
+            break;
+        case SSL_MLDSA_44_RSA2048_PKCS15_SHA256:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_44);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_2048_PKCS15);
+            break;
+        case SSL_MLDSA_65_RSA3072_PKCS15_SHA256:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_3072_PKCS15);
+            break;
+        case SSL_MLDSA_65_RSA4096_PKCS15_SHA384:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_4096_PKCS15);
+            break;
+        case SSL_MLDSA_44_RSA2048_PSS_SHA256:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_44);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_2048_PSS);
+            break;
+        case SSL_MLDSA_65_RSA3072_PSS_SHA256:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_3072_PSS);
+            break;
+        case SSL_MLDSA_65_RSA4096_PSS_SHA384:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_4096_PSS);
+            break;
+        case SSL_MLDSA_87_ED448:
+            keyType = akt_hybrid;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
+            CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_87);
+            CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_Ed448);
+            break;
+        case SSL_MLDSA_44:
+            keyType = akt_qs;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_qs);
+            CERT_STORE_ALGO_ID_SET_QSALG(certAlgoId, cid_PQC_MLDSA_44);
+            break;
+        case SSL_MLDSA_65:
+            keyType = akt_qs;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_qs);
+            CERT_STORE_ALGO_ID_SET_QSALG(certAlgoId, cid_PQC_MLDSA_65);
+            break;
+        case SSL_MLDSA_87:
+            keyType = akt_qs;
+            CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_qs);
+            CERT_STORE_ALGO_ID_SET_QSALG(certAlgoId, cid_PQC_MLDSA_87);
+            break;
+#endif
+        default:
+            return ERR_INVALID_ARG;
+    }
+
+    *pKeyType = keyType;
+    *pCertAlgoId = certAlgoId;
+    return OK;
+}
+
+#if defined(__ENABLE_DIGICERT_MTC__) && defined(__ENABLE_DIGICERT_SSL_SERVER__)
+/* Finds which signature_algorithms codepoint in pSigAlgoList produces the
+ * given cert store algo id, so a cert chosen by CA ID (e.g. an MTC match)
+ * can still be reported back as a concrete TLS signature scheme. */
+static MSTATUS SSL_SOCK_certAlgoIdToSigAlg(
+    ubyte4 certAlgoId, const ubyte *pSigAlgoList, ubyte4 sigAlgoListLen,
+    ubyte2 *pRetSigAlg)
+{
+    ubyte4 i;
+
+    for (i = 0; i + 1 < sigAlgoListLen; i += 2)
+    {
+        ubyte2 sigAlg = getShortValue(pSigAlgoList + i);
+        ubyte4 keyType, algoId, tempId;
+
+        if (OK != SSL_SOCK_sigAlgToKeyTypeAndAlgoId(sigAlg, &keyType, &algoId))
+            continue;
+
+        /* certAlgoId (from the cert store identity) never encodes a hash;
+         * ignore the hash byte here too, except for hybrid/qs which don't
+         * carry one */
+#ifdef __ENABLE_DIGICERT_PQC__
+        if ((akt_hybrid != (algoId >> 24)) && (akt_qs != (algoId >> 24)))
+        {
+            tempId = algoId & CERT_STORE_ALGO_ID_MASK_REMOVE_HASH_MASK;
+        }
+        else
+        {
+            tempId = algoId;
+        }
+#else
+        tempId = algoId & CERT_STORE_ALGO_ID_MASK_REMOVE_HASH_MASK;
+#endif
+
+        if (tempId == certAlgoId)
+        {
+            *pRetSigAlg = sigAlg;
+            return OK;
+        }
+    }
+
+    return ERR_CERT_NOT_FOUND;
+}
+#endif /* __ENABLE_DIGICERT_MTC__ && __ENABLE_DIGICERT_SSL_SERVER__ */
+
 MSTATUS SSL_SOCK_setCertTLS13(
     SSLSocket* pSSLSock, void *pCertStore, ubyte *pSigAlgo, ubyte4 sigAlgoLen,
     ubyte *pSigAlgoCerts, ubyte4 sigAlgoCertLen, sbyte *pSNI,
@@ -6555,6 +6758,96 @@ MSTATUS SSL_SOCK_setCertTLS13(
     *pCertCount = 0;
     *pRetSigAlgo = 0;
     *pFound = FALSE;
+
+#if defined(__ENABLE_DIGICERT_MTC__) && defined(__ENABLE_DIGICERT_SSL_SERVER__)
+    /* A server presenting an MTC certificate picks the identity whose
+     * issuing CA ID matches one the client offered in the trust_anchors
+     * extension, ahead of the usual signature_algorithms-driven selection
+     * below. Landmark-relative certs are tried before standalone ones;
+     * both take priority over the traditional chain. */
+    if (0 != pSSLSock->trustAnchorIdsLength)
+    {
+        ubyte *pMtcSigAlgoList = (NULL != pSigAlgoCerts) ? pSigAlgoCerts : pSigAlgo;
+        ubyte4 mtcSigAlgoListLen = (NULL != pSigAlgoCerts) ? sigAlgoCertLen : sigAlgoLen;
+        ubyte4 *pMtcAlgoIds = NULL;
+        ubyte4 mtcAlgoIdsLen = 0;
+        byteBoolean mtcValidateNotSha1 = TRUE;
+        const ubyte4 mtcCertTypes[2] = {
+            CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK,
+            CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE
+        };
+        ubyte4 passIdx;
+
+        status = convertToCertStoreListTls13SigAlgoCerts(
+            pMtcSigAlgoList, mtcSigAlgoListLen, &pMtcAlgoIds, &mtcAlgoIdsLen,
+            &mtcValidateNotSha1, 0);
+        if (OK != status)
+            goto exit;
+
+        for (passIdx = 0; (FALSE == *pFound) && (passIdx < 2); passIdx++)
+        {
+            ubyte4 taOffset = 0;
+
+            while (taOffset < pSSLSock->trustAnchorIdsLength)
+            {
+                ubyte  idLen = pSSLSock->pTrustAnchorIds[taOffset];
+                ubyte *pId   = pSSLSock->pTrustAnchorIds + taOffset + 1;
+                ubyte4 matchedAlgoId = 0;
+                ubyte2 matchedSigAlg = 0;
+
+                if (taOffset + 1 + idLen > pSSLSock->trustAnchorIdsLength)
+                    break; /* malformed extension; fall back below */
+
+                taOffset += 1 + idLen;
+
+                DEBUG_PRINT(DEBUG_SSL_TRANSPORT, (sbyte*)"Searching for trust anchor ID: ");
+                DEBUG_HEXDUMP(DEBUG_SSL_TRANSPORT, pId, idLen);
+
+                if (OK != CERT_STORE_findIdentityByMtcCaId(
+                              pCertStore, pId, idLen, mtcCertTypes[passIdx],
+                              pMtcAlgoIds, mtcAlgoIdsLen,
+                              (struct AsymmetricKey **) &pKey,
+                              (struct SizedBuffer **) &pCerts, (sbyte4 *) &certCount,
+                              NULL, &matchedAlgoId))
+                {
+                    continue;
+                }
+
+                if (OK != SSL_SOCK_validateServerName(pSSLSock, pCerts))
+                    continue;
+
+                if (OK != SSL_SOCK_certAlgoIdToSigAlg(
+                              matchedAlgoId, pMtcSigAlgoList, mtcSigAlgoListLen, &matchedSigAlg))
+                    continue; /* shouldn't happen; algoId came from this same list */
+
+                if (OK > (status = CRYPTO_copyAsymmetricKey(pCertKey, pKey)))
+                {
+                    DIGI_FREE((void **) &pMtcAlgoIds);
+                    goto exit;
+                }
+
+                /* Print whether standalone or landmark was found */
+#if defined(__ENABLE_DIGICERT_DEBUG_CONSOLE__)
+                if (mtcCertTypes[passIdx] == CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE)
+                    DEBUG_PRINT(DEBUG_SSL_TRANSPORT, (sbyte*)"Found standalone certificate\n");
+                else if (mtcCertTypes[passIdx] == CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK)
+                    DEBUG_PRINT(DEBUG_SSL_TRANSPORT, (sbyte*)"Found landmark certificate\n");
+#endif
+
+                *ppCerts = pCerts;
+                *pCertCount = certCount;
+                *pRetSigAlgo = matchedSigAlg;
+                *pFound = TRUE;
+                break;
+            }
+        }
+
+        DIGI_FREE((void **) &pMtcAlgoIds);
+
+        if (TRUE == *pFound)
+            goto exit;
+    }
+#endif
 
     /* Extract the cert store ids for certificate signatures based on
      * "signature_algorithms_cert" or "signature_algorithms" extension.
@@ -6587,149 +6880,8 @@ MSTATUS SSL_SOCK_setCertTLS13(
         if (OK != status)
             goto exit;
 
-        switch (sigAlg)
-        {
-#ifndef __DISABLE_DIGICERT_ECC_P256__
-            case SSL_ECDSA_SECP256R1_SHA256:
-                keyType = akt_ecc;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc);
-                CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_P256);
-                break;
-#endif
-#ifndef __DISABLE_DIGICERT_ECC_P384__
-            case SSL_ECDSA_SECP384R1_SHA384:
-                keyType = akt_ecc;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc);
-                CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_P384);
-                break;
-#endif
-#ifndef __DISABLE_DIGICERT_ECC_P521__
-            case SSL_ECDSA_SECP521R1_SHA521:
-                keyType = akt_ecc;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc);
-                CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_P521);
-                break;
-#endif
-#ifdef __ENABLE_DIGICERT_ECC_EDDSA_25519__
-            case SSL_ED25519:
-                keyType = akt_ecc_ed;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc_ed);
-                CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_Ed25519);
-                break;
-#endif
-#ifdef __ENABLE_DIGICERT_ECC_EDDSA_448__
-            case SSL_ED448:
-                keyType = akt_ecc_ed;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_ecc_ed);
-                CERT_STORE_ALGO_ID_SET_CURVE(certAlgoId, cid_EC_Ed448);
-                break;
-#endif
-#if (!defined(__DISABLE_DIGICERT_SSL_RSA_SUPPORT__) && defined(__ENABLE_DIGICERT_SSL_RSA_KEYEX_SUPPORT__)) && defined(__ENABLE_DIGICERT_PKCS1__)
-            case SSL_RSA_PSS_RSAE_SHA256:
-            case SSL_RSA_PSS_RSAE_SHA384:
-            case SSL_RSA_PSS_RSAE_SHA512:
-                keyType = akt_rsa;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_rsa);
-                break;
-            case SSL_RSA_PSS_PSS_SHA256:
-            case SSL_RSA_PSS_PSS_SHA384:
-            case SSL_RSA_PSS_PSS_SHA512:
-                keyType = akt_rsa_pss;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_rsa);
-                break;
-#endif
-#ifdef __ENABLE_DIGICERT_PQC__
-            case SSL_MLDSA_44_ECDSA_P256_SHA256:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_44);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_P256);
-                break;
-            case SSL_MLDSA_65_ECDSA_P384_SHA384:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_P384);
-                break;
-            case SSL_MLDSA_87_ECDSA_P384_SHA384:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_87);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_P384);
-                break;
-            case SSL_MLDSA_44_ED25519:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_44);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_Ed25519);
-                break;
-            case SSL_MLDSA_65_ED25519:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_Ed25519);
-                break;
-            case SSL_MLDSA_44_RSA2048_PKCS15_SHA256:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_44);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_2048_PKCS15);
-                break;
-            case SSL_MLDSA_65_RSA3072_PKCS15_SHA256:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_3072_PKCS15);
-                break;
-            case SSL_MLDSA_65_RSA4096_PKCS15_SHA384:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_4096_PKCS15);
-                break;
-            case SSL_MLDSA_44_RSA2048_PSS_SHA256:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_44);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_2048_PSS);
-                break;
-            case SSL_MLDSA_65_RSA3072_PSS_SHA256:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_3072_PSS);
-                break;
-            case SSL_MLDSA_65_RSA4096_PSS_SHA384:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_65);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_RSA_4096_PSS);
-                break;
-            case SSL_MLDSA_87_ED448:
-                keyType = akt_hybrid;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE( certAlgoId, akt_hybrid);
-                CERT_STORE_ALGO_ID_SET_QSALG( certAlgoId, cid_PQC_MLDSA_87);
-                CERT_STORE_ALGO_ID_SET_CLALG( certAlgoId, cid_EC_Ed448);
-                break;
-            case SSL_MLDSA_44:
-                keyType = akt_qs;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_qs);
-                CERT_STORE_ALGO_ID_SET_QSALG(certAlgoId, cid_PQC_MLDSA_44);
-                break;
-            case SSL_MLDSA_65:
-                keyType = akt_qs;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_qs);
-                CERT_STORE_ALGO_ID_SET_QSALG(certAlgoId, cid_PQC_MLDSA_65);
-                break;
-            case SSL_MLDSA_87:
-                keyType = akt_qs;
-                CERT_STORE_ALGO_ID_SET_KEYTYPE(certAlgoId, akt_qs);
-                CERT_STORE_ALGO_ID_SET_QSALG(certAlgoId, cid_PQC_MLDSA_87);
-                break;
-#endif
-            default:
-                continue;
-        }
+        if (OK != SSL_SOCK_sigAlgToKeyTypeAndAlgoId(sigAlg, &keyType, &certAlgoId))
+            continue;
 
         /* Find a certificate and key pair.
          */
@@ -6769,6 +6921,9 @@ MSTATUS SSL_SOCK_setCertTLS13(
 
                 if ((TRUE == valid) && (*ppCerts != NULL) && (*pCertCount > 0))
                 {
+#if defined(__ENABLE_DIGICERT_DEBUG_CONSOLE__)
+                    DEBUG_PRINT(DEBUG_SSL_TRANSPORT, (sbyte*)"Selected certificate and key pair by alias\n");
+#endif
                     *pRetSigAlgo = sigAlg;
                     *pFound = TRUE;
                     break;
@@ -6928,6 +7083,9 @@ MSTATUS SSL_SOCK_setCertTLS13(
 
         if ( (NULL != *ppCerts) && (0 != *pCertCount) )
         {
+#if defined(__ENABLE_DIGICERT_DEBUG_CONSOLE__)
+            DEBUG_PRINT(DEBUG_SSL_TRANSPORT, (sbyte*)"Found matching traditional certificate\n");
+#endif
             *pRetSigAlgo = sigAlg;
             *pFound = TRUE;
             break;

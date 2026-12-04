@@ -17224,6 +17224,61 @@ static int getClientHelloData(struct ClientHelloData * pHelloData, void *pCtx)
 #endif
 
 #define MY_SENDBUF_SZ    8192
+static int ossl_apply_server_tickets(SSL *s)
+{
+#if defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+    SSL_CONNECTION *pS = (SSL_CONNECTION *)s;
+#else
+    SSL *pS = s;
+#endif
+    ubyte4 nativeCount = 0;
+    size_t count = (SSL_get_options(s) & SSL_OP_NO_TICKET) ? 0 : pS->orig_s.num_tickets;
+    /* A stack without TLS 1.3 has no TLS 1.3 ticket policy to configure. */
+    if (OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_GET_NUM_TICKETS, &nativeCount))
+        return 1;
+    /* Zero is a real policy, not a reason to skip the ioctl and inherit two
+     * tickets. Also disable the native ticket feature when policy forbids it. */
+    if (OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_NUM_TICKETS,
+                          (void*)((OSSL_UINT_PTR)count)) ||
+        OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_ENABLE_TLS13_SESSION_TICKETS,
+                          (void*)((OSSL_UINT_PTR)(count != 0))))
+    {
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+        ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
+#else
+        SSLerr(SSL_F_SSL3_ACCEPT, ERR_R_INTERNAL_ERROR);
+#endif
+        return 0;
+    }
+    return 1;
+}
+
+/* Only max_early_data controls what the server advertises/accepts. The
+ * receive ceiling (recv_max_early_data) is a NanoSSL process-wide setting and
+ * must never be passed through SSL_SET_MAX_EARLY_DATA. */
+static int ossl_apply_server_early_data(SSL *s)
+{
+#if defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+    SSL_CONNECTION *pS = (SSL_CONNECTION *)s;
+#else
+    SSL *pS = s;
+#endif
+    /* Zero requires no native call, including in builds with 0-RTT disabled. */
+    if (pS->orig_s.max_early_data == 0)
+        return 1;
+    if (OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_MAX_EARLY_DATA,
+                          (void*)((OSSL_UINT_PTR)pS->orig_s.max_early_data)))
+    {
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+        ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
+#else
+        SSLerr(SSL_F_SSL3_ACCEPT, ERR_R_INTERNAL_ERROR);
+#endif
+        return 0;
+    }
+    return 1;
+}
+
 extern int SSL_accept(SSL *s)
 {
      ubyte         *pFirstUnusedByte = 0;
@@ -17503,29 +17558,11 @@ extern int SSL_accept(SSL *s)
 #endif
 
 #if defined (__ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
-        if (0 != ctx->orig_ssl_ctx.num_tickets)
-        {
-            if (OK == NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_NUM_TICKETS, (void*)((OSSL_UINT_PTR)ctx->orig_ssl_ctx.num_tickets)))
-            {
-                status = 1;
-            }
-        }
+        if (!ossl_apply_server_tickets(s))
+            return -1;
 
-        if (pS->orig_s.max_early_data)
-        {
-            if (OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_MAX_EARLY_DATA, (void*)((OSSL_UINT_PTR)pS->orig_s.max_early_data)))
-            {
-                return 0;
-            }
-        }
-
-        if (pS->orig_s.recv_max_early_data)
-        {
-            if (OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_MAX_EARLY_DATA, (void*)((OSSL_UINT_PTR)pS->orig_s.recv_max_early_data)))
-            {
-                return 0;
-            }
-        }
+        if (!ossl_apply_server_early_data(s))
+            return -1;
 
         /* Saving PSK on Server */
         SSL_set_server_psk_save_session_callback(s);
@@ -18068,29 +18105,11 @@ static int SSL_acceptEx(SSL *s, void *buf, size_t num, size_t *readBytes)
 #endif
 
 #if defined ( __ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
-        if (0 != ctx->orig_ssl_ctx.num_tickets)
-        {
-            if (OK == NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_NUM_TICKETS, (void*)((OSSL_UINT_PTR)ctx->orig_ssl_ctx.num_tickets)))
-            {
-                status = 1;
-            }
-        }
+        if (!ossl_apply_server_tickets(s))
+            return -1;
 
-        if (pS->orig_s.max_early_data)
-        {
-            if (OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_MAX_EARLY_DATA, (void*)((OSSL_UINT_PTR)pS->orig_s.max_early_data)))
-            {
-                return 0;
-            }
-        }
-
-        if (pS->orig_s.recv_max_early_data)
-        {
-            if (OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_MAX_EARLY_DATA, (void*)((OSSL_UINT_PTR)pS->orig_s.recv_max_early_data)))
-            {
-                return 0;
-            }
-        }
+        if (!ossl_apply_server_early_data(s))
+            return -1;
 
         /* Saving PSK on Server */
         SSL_set_server_psk_save_session_callback(s);
@@ -19901,8 +19920,6 @@ int SSL_set_max_early_data(SSL *pSsl, uint32_t max_early_data)
     SSL *pS = pSsl;
 #endif
 
-    pS->orig_s.max_early_data = max_early_data;
-
     if (pS->instance > 0)
     {
         if (OK > NSSL_CHK_CALL(sslIoctl, pS->instance, SSL_SET_MAX_EARLY_DATA, (void*)((OSSL_UINT_PTR)max_early_data)))
@@ -19911,6 +19928,7 @@ int SSL_set_max_early_data(SSL *pSsl, uint32_t max_early_data)
         }
     }
 
+    pS->orig_s.max_early_data = max_early_data;
     /* return 1 for success or 0 for failure */
     return 1;
 }
@@ -19999,6 +20017,8 @@ uint32_t SSL_CTX_get_recv_max_early_data(const SSL_CTX *pCtx)
  * value in order to avoid aborted connections. The recv_max_early_data should
  * never be set to less than the current configured max_early_data value.
  * return 1 for success or 0 for failure.
+ *
+ * Note: this sets NanoSSL's process-wide receive limit, not a per-SSL one.
  */
 
 int SSL_set_recv_max_early_data(SSL *pSsl, uint32_t recv_max_early_data)
@@ -26342,6 +26362,41 @@ extern long SSL_CTX_ctrl(SSL_CTX *ctx, int cmd, long larg, void *parg)
         rval = 1;
         break;
 #endif
+    case SSL_CTRL_CHAIN:
+        /* replace: drop whatever chain is currently stored for this cert slot */
+        for (i = 0; i < ctx->cert_x509_list.count; ++i)
+        {
+            X509_free(ctx->cert_x509_list.certs[i]);
+            ctx->cert_x509_list.certs[i] = NULL;
+        }
+        ctx->cert_x509_list.count = 0;
+
+        rval = 1;
+        if (NULL != parg)
+        {
+            STACK_OF(X509) *chain = (STACK_OF(X509) *)parg;
+            int n = sk_X509_num(chain);
+
+            for (i = 0; i < n; i++)
+            {
+                X509 *x = sk_X509_value(chain, i);
+
+                /* set1 dups the ref (caller keeps chain); set0 transfers ownership */
+                if (!(larg ? ssl_cert_add1_chain_cert(ctx, x)
+                           : ssl_cert_add0_chain_cert(ctx, x)))
+                {
+                    rval = 0;
+                    break;
+                }
+            }
+
+            /* set0 takes ownership of the stack's cert refs; free just the container */
+            if (0 == larg)
+            {
+                sk_X509_free(chain);
+            }
+        }
+        break;
     case SSL_CTRL_CHAIN_CERT:
         if (larg)
         {
@@ -26571,6 +26626,42 @@ long SSL_ctrl(SSL *s, int cmd, long larg, void *parg)
         return pS->orig_s.tlsext_ocsp_resplen;
 #endif
 
+    case SSL_CTRL_CHAIN:
+    {
+        STACK_OF(X509) *chain = (STACK_OF(X509) *)parg;
+        int j, rval = 1;
+
+        if (NULL == pS->ssl_ctx)
+            return 0;
+
+        for (j = 0; j < pS->ssl_ctx->cert_x509_list.count; ++j)
+        {
+            X509_free(pS->ssl_ctx->cert_x509_list.certs[j]);
+            pS->ssl_ctx->cert_x509_list.certs[j] = NULL;
+        }
+        pS->ssl_ctx->cert_x509_list.count = 0;
+
+        if (NULL != chain)
+        {
+            int n = sk_X509_num(chain);
+
+            for (j = 0; j < n; j++)
+            {
+                X509 *x = sk_X509_value(chain, j);
+
+                if (!(larg ? ssl_cert_add1_chain_cert(pS->ssl_ctx, x)
+                           : ssl_cert_add0_chain_cert(pS->ssl_ctx, x)))
+                {
+                    rval = 0;
+                    break;
+                }
+            }
+
+            if (0 == larg)
+                sk_X509_free(chain);
+        }
+        return rval;
+    }
     case SSL_CTRL_CHAIN_CERT:
         if (larg)
         {
@@ -27319,6 +27410,7 @@ SSL_new(SSL_CTX *ctx)
     s->instance    = MOC_SSL_CONN_INSTANCE_UNASSIGNED;
     s->tempSocket    = -1;
     s->clientServerFlag = SSL_CLIENT_FLAG;
+    s->options = ctx->options; /* SSL_new inherits options, including NO_TICKET. */
     s->orig_s.quiet_shutdown = ctx->orig_ssl_ctx.quiet_shutdown;
 #else
     /* For older versions: Allocate SSL directly */
@@ -27334,6 +27426,7 @@ SSL_new(SSL_CTX *ctx)
     ssl->instance    = MOC_SSL_CONN_INSTANCE_UNASSIGNED;
     ssl->tempSocket    = -1;
     ssl->clientServerFlag = SSL_CLIENT_FLAG;
+    ssl->options = ctx->options;
     ssl->orig_s.quiet_shutdown = ctx->orig_ssl_ctx.quiet_shutdown;
 #endif
 
@@ -28496,6 +28589,47 @@ RU: BEGIN SKELETON SSL FUNCTIONS.
 */
 
 #ifndef __DISABLE_DIGICERT_UNSUPPORTED_OPENSSL_FN__
+
+#if defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+int SSL_CTX_compress_certs(SSL_CTX *ctx, int alg)
+{
+    (void)ctx;
+    (void)alg;
+    ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
+    return 0;
+}
+
+/* Binary compatibility for applications built with OpenSSL 3.5 QUIC support.
+ * NanoSSL implements TCP TLS, not the QUIC TLS API. Keep these entry points
+ * fail-closed: TCP-only users may load the shim, but QUIC setup must fail. */
+int SSL_set_quic_tls_cbs(SSL *ssl, const OSSL_DISPATCH *cbs, void *arg)
+{
+    (void)ssl;
+    (void)cbs;
+    (void)arg;
+    ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
+    return 0;
+}
+
+int SSL_set_quic_tls_transport_params(SSL *ssl,
+                                      const unsigned char *params,
+                                      size_t params_len)
+{
+    (void)ssl;
+    (void)params;
+    (void)params_len;
+    ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
+    return 0;
+}
+
+int SSL_set_quic_tls_early_data_enabled(SSL *ssl, int enabled)
+{
+    (void)ssl;
+    (void)enabled;
+    ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
+    return 0;
+}
+#endif
 
 extern int
 SSL_SRP_CTX_init(struct ssl_st *s)

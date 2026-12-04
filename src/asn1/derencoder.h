@@ -155,6 +155,9 @@ MOC_EXTERN MSTATUS DER_Free(DER_ITEMPTR pRoot);
 #define DER_AddOID( pParent, oid, ppNewDERItem) \
     DER_AddItem( pParent, OID, oid[0], oid+1, ppNewDERItem)
 
+#define DER_AddRelativeOID( pParent, oid, ppNewDERItem) \
+    DER_AddItem( pParent, RELATIVE_OID, oid[0], oid+1, ppNewDERItem)
+
 
 #define DER_AddBERSequence( pParent, ppNewDERItem) \
     DER_AddBERItem( pParent, (CONSTRUCTED|SEQUENCE), ppNewDERItem)

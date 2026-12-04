@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.16)
+project(mtc_nginx_regressions C)
+enable_testing()
+set(CONNECTOR_LIB_DIR "" CACHE PATH "Source-built connector libraries (not system libssl)")
+set(OPENSSL_INCLUDE_DIR "" CACHE PATH "Matching OpenSSL 3.5 generated include directory")
+set(PROVIDER_CONFIG "" CACHE FILEPATH "Process-scoped Digi + default provider configuration")
+if(NOT EXISTS "${CONNECTOR_LIB_DIR}/libopenssl_shim.so" OR NOT EXISTS "${CONNECTOR_LIB_DIR}/libcrypto.so")
+  message(FATAL_ERROR "Set CONNECTOR_LIB_DIR to the built connector library directory")
+endif()
+option(EXPECT_0RTT "Native connector build has 0-RTT support" OFF)
+foreach(test_name IN ITEMS quic_unsupported early_data_policy ticket_policy)
+  add_executable(${test_name}_test ${test_name}_test.c)
+  if(OPENSSL_INCLUDE_DIR)
+    target_include_directories(${test_name}_test PRIVATE "${OPENSSL_INCLUDE_DIR}")
+  endif()
+  target_link_libraries(${test_name}_test PRIVATE
+    "${CONNECTOR_LIB_DIR}/libopenssl_shim.so" "${CONNECTOR_LIB_DIR}/libcrypto.so")
+  set_target_properties(${test_name}_test PROPERTIES BUILD_RPATH "${CONNECTOR_LIB_DIR}")
+  add_test(NAME ${test_name} COMMAND ${CMAKE_COMMAND} -E env
+    "LD_LIBRARY_PATH=${CONNECTOR_LIB_DIR}" "OPENSSL_CONF=${PROVIDER_CONFIG}"
+    $<TARGET_FILE:${test_name}_test>)
+endforeach()
+target_compile_definitions(early_data_policy_test PRIVATE EXPECT_0RTT=$<BOOL:${EXPECT_0RTT}>)

@@ -55,6 +55,7 @@ else()
   option(CM_ENABLE_SSH       "Build with SSH for OSI."   OFF)
   option(CM_ENABLE_SCRAM_CLIENT "Enable SCRAM client."   OFF)
 endif()
+option(CM_ENABLE_MTC        "Build with MTC support."    OFF)
 
 option(CM_ENABLE_COMPOUND_LIB "Build as a compound lib"   OFF)
 option(CM_DISABLE_STRICT_CA_CHECK  "Disable strict CA check ." OFF)
@@ -144,6 +145,11 @@ if(NOT EXISTS ${MOCANA_FLAGS_FILE})
 endif()
 
 message("\nMOCANA_FLAGS_FILE = ${MOCANA_FLAGS_FILE}")
+
+if (CM_ENABLE_MTC)
+    set(MOCANA_MTC_FLAGS_FILE "${CMAKE_CURRENT_SOURCE_DIR}/mtc/mocana_flags.txt")
+    message("\nMOCANA_MTC_FLAGS_FILE = ${MOCANA_MTC_FLAGS_FILE}")
+endif()
 
 if (CM_ENABLE_TAP)
     set(MOCANA_TAP_FLAGS_FILE "${CMAKE_CURRENT_SOURCE_DIR}/tap/mocana_flags.txt")
@@ -305,6 +311,12 @@ endif()
 if(CM_ENABLE_TAP)
     file(STRINGS ${MOCANA_TAP_FLAGS_FILE} mocana_tap_flags)
     set(mocana_flags ${mocana_flags} ${mocana_tap_flags})
+endif()
+
+# Adding MTC flags
+if(CM_ENABLE_MTC)
+    file(STRINGS ${MOCANA_MTC_FLAGS_FILE} mocana_mtc_flags)
+    set(mocana_flags ${mocana_flags} ${mocana_mtc_flags})
 endif()
 
 # Adding CMS flags

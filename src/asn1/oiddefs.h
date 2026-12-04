@@ -156,6 +156,19 @@ MOC_EXTERN const ubyte dnQualifier_OID[];       /* 2 5 4 46 */
 MOC_EXTERN const ubyte productIdentifier_OID[]; /* 1.3.6.1.4.1.2745.1.4 */
 MOC_EXTERN const ubyte vendorIdentifier_OID[];  /* 1.3.6.1.4.1.4399.2.1.10.2.104 */
 
+/* draft-ietf-plants-merkle-tree-certs-07: id-pe-mtcCertificationAuthority-SHA256,
+ * the MTC CA certificate's CA attributes extension. */
+MOC_EXTERN const ubyte mtcCertificationAuthoritySHA256_OID[]; /* 1.3.6.1.5.5.7.1.38 */
+
+/* draft-ietf-plants-merkle-tree-certs-07: id-alg-mtcProof, the
+ * TBSCertificate.signature/signatureAlgorithm OID of MTC leaf certificates. */
+MOC_EXTERN const ubyte mtcProof_OID[]; /* 1.3.6.1.5.5.7.6.67 */
+
+/* draft-ietf-plants-merkle-tree-certs-07 / draft-ietf-tls-trust-anchor-ids:
+ * id-at-trustAnchorID, the subject RDN attribute type carrying an MTC CA's
+ * CA ID. */
+MOC_EXTERN const ubyte mtcCaIdAttribute_OID[]; /* 1.3.6.1.5.5.7.25.3 */
+
 MOC_EXTERN const ubyte sha1_OID[];                  /* 1 3 14 3 2 26 */
 MOC_EXTERN const ubyte sha1withRsaSignature_OID[];  /* 1 3 14 3 2 29 */
 

@@ -138,6 +138,69 @@ BEREncodeOID( const sbyte* oidStr, byteBoolean* wildCard, ubyte** oid)
 
 /*------------------------------------------------------------------*/
 
+extern MSTATUS
+BEREncodeRelativeOID( const sbyte* oidStr, byteBoolean* wildCard, ubyte** oid)
+{
+    ubyte scratch[30];
+    ubyte encodedValue[5];
+    ubyte4 offset = 0; /* current offset in the scratch buffer */
+    ubyte4 encodedLen;
+
+    if (NULL == oidStr || NULL == wildCard || NULL == oid)
+    {
+        return ERR_NULL_POINTER;
+    }
+
+    *wildCard = 0;
+
+    while (*oidStr)
+    {
+        /* check for wild char */
+        if ('*' == *oidStr)
+        {
+            *wildCard = 1;
+            break; /* done, ignore the rest */
+        }
+
+        /* unlike an absolute OID, every arc is encoded independently */
+        encodedLen = EncodeOIDValue( DIGI_ATOL( oidStr, &oidStr), encodedValue);
+        if (encodedLen > sizeof(scratch) - offset)
+        {
+            return ERR_BUFFER_OVERFLOW;
+        }
+        DIGI_MEMCPY(scratch + offset, encodedValue, encodedLen);
+        offset += encodedLen;
+
+        if ( 0 == *oidStr)
+        {
+            /* do nothing end of string */
+        }
+        else if ('.' == *oidStr)
+        {
+            ++oidStr;  /* jump over decimal separator */
+        }
+        else
+        {
+            /* error in format */
+            return ERR_INVALID_ARG;
+        }
+    }
+
+    *oid = (ubyte*) MALLOC( offset + 2);
+    if (!(*oid))
+    {
+        return ERR_MEM_ALLOC_FAIL;
+    }
+    (*oid)[0] = 0x0D;         /* RELATIVE-OID */
+    (*oid)[1] = (ubyte)offset;        /* size */
+    DIGI_MEMCPY((*oid)+2, scratch, offset);
+
+    return OK;
+}
+
+
+/*------------------------------------------------------------------*/
+
 #ifdef __TESTOID__
 /* TEST CODE BELOW */
 #include <stdio.h>

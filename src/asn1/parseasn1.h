@@ -56,6 +56,7 @@ extern "C" {
 #define ENUMERATED      0x0A    /* 10: Enumerated */
 #define EMBEDDED_PDV    0x0B    /* 11: Embedded Presentation Data Value */
 #define UTF8STRING      0x0C    /* 12: UTF8 string */
+#define RELATIVE_OID    0x0D    /* 13: Relative Object Identifier */
 #define SEQUENCE        0x10    /* 16: Sequence/sequence of */
 #ifdef MOC_SET
 #undef  MOC_SET
@@ -121,16 +122,22 @@ typedef void (*ProgressFun)(ASN1_ITEMPTR newAddedItem, CStream s, void* arg);
 MOC_EXTERN MSTATUS ASN1_GetNthChild(ASN1_ITEM* parent, ubyte4 n, ASN1_ITEM** ppChild);
 MOC_EXTERN MSTATUS ASN1_GetChildWithOID(ASN1_ITEM* parent, CStream s, const ubyte* whichOID,
                                ASN1_ITEM** ppChild);
+MOC_EXTERN MSTATUS ASN1_GetChildWithRelativeOID(ASN1_ITEM* parent, CStream s, const ubyte* whichOID,
+                               ASN1_ITEM** ppChild);
 MOC_EXTERN MSTATUS ASN1_GetChildWithTag( ASN1_ITEM* parent, ubyte4 tag, ASN1_ITEM** ppChild);
 MOC_EXTERN MSTATUS ASN1_GetTag( ASN1_ITEM* pItem, ubyte4 *pTag);
 MOC_EXTERN MSTATUS ASN1_GoToTag(ASN1_ITEM* parent, ubyte4 tag, ASN1_ITEM** ppTag);
 MOC_EXTERN MSTATUS ASN1_VerifyOID( ASN1_ITEM* pItem, CStream s, const ubyte* whichOID);
+MOC_EXTERN MSTATUS ASN1_VerifyRelativeOID( ASN1_ITEM* pItem, CStream s, const ubyte* whichOID);
 MOC_EXTERN MSTATUS ASN1_VerifyType(ASN1_ITEM* pCurrent, ubyte4 type);
 MOC_EXTERN MSTATUS ASN1_VerifyTag(ASN1_ITEM* pCurrent, ubyte4 tag);
 MOC_EXTERN MSTATUS ASN1_VerifyInteger(ASN1_ITEM* pCurrent, ubyte4 n);
 MOC_EXTERN MSTATUS ASN1_VerifyOIDRoot( ASN1_ITEM* pItem, CStream s, const ubyte* whichOID,
                                   ubyte* subType);
 MOC_EXTERN MSTATUS ASN1_VerifyOIDStart( ASN1_ITEM* pItem, CStream s, const ubyte* whichOID);
+MOC_EXTERN MSTATUS ASN1_VerifyRelativeOIDRoot( ASN1_ITEM* pItem, CStream s, const ubyte* whichOID,
+                                  ubyte* subType);
+MOC_EXTERN MSTATUS ASN1_VerifyRelativeOIDStart( ASN1_ITEM* pItem, CStream s, const ubyte* whichOID);
 MOC_EXTERN MSTATUS ASN1_CompareItems( ASN1_ITEM* pItem1, CStream s1, ASN1_ITEM* pItem2, CStream s2);
 MOC_EXTERN MSTATUS ASN1_getBitStringBit( ASN1_ITEM* pBitString, CStream s, ubyte4 bitNum,
                                         byteBoolean* bitVal);
@@ -182,6 +189,10 @@ array of the ASN1_ITEMs of type OID that match the OID parameter. The array must
 be FREEed when no longer needed by the caller. An array consisting of a single
 NULL value is returned if no match was found */
 MOC_EXTERN MSTATUS ASN1_OIDSearch( ASN1_ITEMPTR pItem, CStream s, const sbyte* whichOID,
+                                ASN1_ITEMPTR **ppResults);
+
+/* same as ASN1_OIDSearch but matches items of type RELATIVE-OID instead of OID */
+MOC_EXTERN MSTATUS ASN1_RelativeOIDSearch( ASN1_ITEMPTR pItem, CStream s, const sbyte* whichOID,
                                 ASN1_ITEMPTR **ppResults);
 
 /** Read the length of the ASN.1 encoding.

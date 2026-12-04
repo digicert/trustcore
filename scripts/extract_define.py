@@ -6,7 +6,7 @@ from pathlib import Path
 def get_most_child_dir(path):
     return Path(path).name
 
-def extract_macros(json_path, ci_example_file, ssh_server_file, ssh_client_file, mqtt_client_file, ssl_server_file, ssl_client_file):
+def extract_macros(json_path, all_header_file, ci_example_file, ssh_server_file, ssh_client_file, mqtt_client_file, ssl_server_file, ssl_client_file):
     with open(json_path, 'r') as f:
         compile_commands = json.load(f)
 
@@ -75,6 +75,32 @@ def extract_macros(json_path, ci_example_file, ssh_server_file, ssh_client_file,
                     ssh_server_macros.add(arg[2:])
                     mqtt_client_macros.add(arg[2:])
                     ssl_macros.add(arg[2:])
+
+    with open(all_header_file, 'w') as f:
+        f.write("/* Auto-generated header file with build macros */\n")
+        f.write("#ifndef __MOPTIONS_CUSTOM_ALL_HEADER__\n")
+        f.write("#define __MOPTIONS_CUSTOM_ALL_HEADER__\n")
+        f.write("\n")
+        f.write("#ifdef __cplusplus\n")
+        f.write("extern \"C\" {\n")
+        f.write("#endif\n")
+
+        f.write("\n")
+        f.write("/*------------------------------------------------------------------*/\n")
+        f.write("\n")
+
+        for macro in sorted(ci_example_macros | ssh_server_macros | ssh_client_macros | mqtt_client_macros | ssl_macros):
+            f.write(f"#ifndef {macro}\n")
+            f.write(f"#define {macro}\n")
+            f.write("#endif\n")
+        f.write("\n")
+        f.write("#ifdef __cplusplus\n")
+        f.write("}\n")
+        f.write("#endif\n")
+        f.write("#endif /* __MOPTIONS_CUSTOM_ALL_HEADER__ */\n")
+        f.write("\n")
+
+    print(f"✅ {all_header_file} generated successfully.")
 
     with open(ci_example_file, 'w') as f:
         f.write("/* Auto-generated header file with build macros */\n")
@@ -237,15 +263,16 @@ def extract_macros(json_path, ci_example_file, ssh_server_file, ssh_client_file,
     print(f"✅ {ssl_client_file} generated successfully.")
 
 if __name__ == "__main__":
-    if len(sys.argv) != 8:
-        print("Usage: python extract_define.py <path_to_compile_commands.json> <ci_example_file> <ssh_server_file> <ssh_client_file> <mqtt_client_file> <ssl_server_file> <ssl_client_file>")
+    if len(sys.argv) != 9:
+        print("Usage: python extract_define.py <path_to_compile_commands.json> <all_header_file> <ci_example_file> <ssh_server_file> <ssh_client_file> <mqtt_client_file> <ssl_server_file> <ssl_client_file>")
         sys.exit(1)
 
     json_path = sys.argv[1]
-    ci_example_macros = sys.argv[2]
-    ssh_server_macros = sys.argv[3]
-    ssh_client_macros = sys.argv[4]
-    mqtt_client_macros = sys.argv[5]
-    ssl_server_macros = sys.argv[6]
-    ssl_client_macros = sys.argv[7]
-    extract_macros(json_path, ci_example_macros, ssh_server_macros, ssh_client_macros, mqtt_client_macros, ssl_server_macros, ssl_client_macros)
+    all_header_macros = sys.argv[2]
+    ci_example_macros = sys.argv[3]
+    ssh_server_macros = sys.argv[4]
+    ssh_client_macros = sys.argv[5]
+    mqtt_client_macros = sys.argv[6]
+    ssl_server_macros = sys.argv[7]
+    ssl_client_macros = sys.argv[8]
+    extract_macros(json_path, all_header_macros, ci_example_macros, ssh_server_macros, ssh_client_macros, mqtt_client_macros, ssl_server_macros, ssl_client_macros)

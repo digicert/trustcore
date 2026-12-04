@@ -93,10 +93,9 @@ typedef struct SearchOIDInfo
     CStream         s;
     ubyte*          oid;
     byteBoolean     rootOnly;
+    byteBoolean     isRelative;
     DynArray*       pDynArray;
 } SearchOIDInfo;
-
-
 
 /* static routine prototypes */
 static MSTATUS      getValue(CStream s, const sbyte4 length, ubyte4 *pRetValue);
@@ -454,6 +453,12 @@ zeroLengthOK(const ASN1_ITEM *item)
         return(TRUE);
     }
 
+    /* a RELATIVE-OID with no arcs is a legal (if unusual) encoding */
+    if(item->tag == RELATIVE_OID)
+    {
+        return(TRUE);
+    }
+
 #ifndef __DISABLE_DIGICERT_ASN1_ZERO_LENGTH_ALLOWED__
     /* An integer value of zero can have zero length. Though this is
        technically not allowed according to the ASN1 spec, there are
@@ -642,6 +647,7 @@ ASN1_ParseASN1object(CStream as, ASN1_ITEM *item, intBoolean* pIsPrimitive)
         case IA5STRING:
         case T61STRING:
         case OID:
+        case RELATIVE_OID:
             /* jump over the data */
             status = ASN1_advanceStream(as, item);
             break;
@@ -1465,6 +1471,58 @@ exit:
 /*------------------------------------------------------------------*/
 
 extern MSTATUS
+ASN1_VerifyRelativeOID(ASN1_ITEM* pItem, CStream s, const ubyte* whichOID)
+{
+    ubyte4  oidLen;
+    MSTATUS status = ERR_FALSE;
+
+    if (0 == pItem || 0 == whichOID)
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    /* length of OID is first byte */
+    oidLen = *whichOID;
+
+    if (UNIVERSAL == (pItem->id & CLASS_MASK) &&
+        RELATIVE_OID == pItem->tag && oidLen == (ubyte4) pItem->length)
+    {
+        ubyte4 i;
+        ubyte  digit;
+
+        /* check if this is the target OID */
+        /* compare OID */
+        if (OK > (status = CS_seek(s, pItem->dataOffset, MOCANA_SEEK_SET)))
+            goto exit;
+
+        for (i = 0; i < oidLen; ++i)
+        {
+            if (OK > (status = CS_getc(s, &digit)))
+                goto exit;
+
+            if (whichOID[i+1] != digit)
+            {
+                status = ERR_FALSE;
+                break;
+            }
+        }
+
+        if (oidLen == i)
+        {
+            /* match */
+            status = OK;
+        }
+    }
+
+exit:
+    return status;
+}
+
+
+/*------------------------------------------------------------------*/
+
+extern MSTATUS
 ASN1_CompareItems( ASN1_ITEM* pItem1, CStream s1, ASN1_ITEM* pItem2, CStream s2)
 {
     const ubyte* item1Data;
@@ -1616,6 +1674,113 @@ exit:
 /*------------------------------------------------------------------*/
 
 extern MSTATUS
+ASN1_VerifyRelativeOIDRoot(ASN1_ITEM* pItem, CStream s, const ubyte* whichOID, ubyte* subType)
+{
+    /* this routine works only if the subType is a single byte */
+    /* see ASN1_VerifyRelativeOIDStart for a more generic version */
+    /* length of OID is first byte */
+    ubyte4  oidLen;
+    MSTATUS status = ERR_FALSE;
+
+    if (0 == pItem || 0 == whichOID)
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    oidLen = *whichOID;
+
+    if ((UNIVERSAL == (pItem->id & CLASS_MASK)) &&
+        (RELATIVE_OID == pItem->tag) && (oidLen + 1 == (ubyte4) pItem->length))
+    {
+        ubyte4  i;
+        ubyte   digit;
+        /* check if this is the target OID */
+        /* compare OID */
+
+        if (OK > (status = CS_seek(s, pItem->dataOffset, MOCANA_SEEK_SET)))
+            goto exit;
+
+        for (i = 0; i < oidLen; ++i)
+        {
+            if (OK > (status = CS_getc(s, &digit)))
+                goto exit;
+
+            if (whichOID[i+1] != digit)
+            {
+                status = ERR_FALSE;
+                break;
+            }
+        }
+
+        if (oidLen == i)
+        {
+            /* match */
+            /* return the subtype */
+            status = CS_getc(s, subType);
+        }
+    }
+
+exit:
+    return status;
+}
+
+
+/*------------------------------------------------------------------*/
+
+extern MSTATUS
+ASN1_VerifyRelativeOIDStart(ASN1_ITEM* pItem, CStream s, const ubyte* whichOID)
+{
+    /* length of OID is first byte */
+    ubyte4  oidLen;
+    MSTATUS status = ERR_FALSE;
+
+    if (0 == pItem || 0 == whichOID)
+    {
+        status = ERR_NULL_POINTER;
+        goto exit;
+    }
+
+    oidLen = *whichOID;
+
+    if ((UNIVERSAL == (pItem->id & CLASS_MASK)) &&
+        (RELATIVE_OID == pItem->tag) && (oidLen <= (ubyte4) pItem->length))
+    {
+        ubyte4  i;
+        ubyte   digit;
+        /* check if this is the target OID */
+        /* compare OID */
+
+        if (OK > (status = CS_seek(s, pItem->dataOffset, MOCANA_SEEK_SET)))
+            goto exit;
+
+        for (i = 0; i < oidLen; ++i)
+        {
+            if (OK > (status = CS_getc(s, &digit)))
+                goto exit;
+
+            if (whichOID[i+1] != digit)
+            {
+                status = ERR_FALSE;
+                break;
+            }
+        }
+
+        if (oidLen == i)
+        {
+            /* match */
+            status = OK;
+        }
+    }
+
+exit:
+    return status;
+}
+
+
+/*------------------------------------------------------------------*/
+
+extern MSTATUS
 ASN1_VerifyType(ASN1_ITEM* pCurrent, ubyte4 type)
 {
     if (NULL == pCurrent)
@@ -1718,6 +1883,43 @@ ASN1_GetChildWithOID(ASN1_ITEM* parent, CStream s, const ubyte* whichOID,
             ASN1_ITEM* pOID = ASN1_FIRST_CHILD(pItem);
 
             if (OK == ASN1_VerifyOID(pOID, s, whichOID))
+            {
+                    *ppChild = pOID;
+                    return OK;
+            }
+        }
+
+        pItem = ASN1_NEXT_SIBLING( pItem);
+    }
+    return OK; /* not found but not an error */
+}
+
+
+/*------------------------------------------------------------------*/
+
+extern MSTATUS
+ASN1_GetChildWithRelativeOID(ASN1_ITEM* parent, CStream s, const ubyte* whichOID,
+                ASN1_ITEM** ppChild)
+{
+    ASN1_ITEM* pItem;
+
+    if ((NULL == parent) || (NULL == whichOID) || (NULL == ppChild))
+    {
+        return ERR_NULL_POINTER;
+    }
+
+    *ppChild = 0;
+
+    pItem = ASN1_FIRST_CHILD( parent);
+
+    while (pItem)
+    {
+        if (UNIVERSAL == (pItem->id & CLASS_MASK) &&
+            SEQUENCE == pItem->tag)
+        {
+            ASN1_ITEM* pOID = ASN1_FIRST_CHILD(pItem);
+
+            if (OK == ASN1_VerifyRelativeOID(pOID, s, whichOID))
             {
                     *ppChild = pOID;
                     return OK;
@@ -1876,7 +2078,13 @@ static sbyte4 SearchOIDFun(TreeItem* treeItem, void* arg)
     SearchOIDInfo* pInfo = (SearchOIDInfo*) arg;
     MSTATUS status;
 
-    if (pInfo->rootOnly)
+    if (pInfo->isRelative)
+    {
+        status = pInfo->rootOnly ?
+            ASN1_VerifyRelativeOIDStart( pItem, pInfo->s, pInfo->oid+1) :
+            ASN1_VerifyRelativeOID( pItem, pInfo->s, pInfo->oid+1);
+    }
+    else if (pInfo->rootOnly)
     {
         status = ASN1_VerifyOIDStart( pItem, pInfo->s, pInfo->oid+1);
     }
@@ -1930,6 +2138,73 @@ ASN1_OIDSearch( ASN1_ITEMPTR pItem, CStream s, const sbyte* whichOID,
     /* now visit the tree */
     searchInfo.pDynArray = &dynArray;
     searchInfo.s = s;
+    searchInfo.isRelative = FALSE;
+
+    pErrorItem = TREE_VisitTree(&(pItem->treeItem), SearchOIDFun, &searchInfo);
+    /* if pErrorItem is not null, an error occurred */
+    if ( pErrorItem)
+    {
+        status = ERR_INCOMPLETE_SEARCH;
+        goto exit;
+    }
+
+    /* append a NULL element to the array. pErrorItem will do */
+    if (OK > (status = DYNARR_Append( &dynArray, &pErrorItem)))
+        goto exit;
+
+    /* detach array from dynArray */
+    if (OK > (status = DYNARR_DetachArray( &dynArray, (void**) ppResults)))
+        goto exit;
+
+exit:
+
+    DYNARR_Uninit( &dynArray);
+
+    if (searchInfo.oid)
+    {
+        FREE(searchInfo.oid);
+    }
+    return status;
+}
+
+
+/*------------------------------------------------------------------*/
+
+extern MSTATUS
+ASN1_RelativeOIDSearch( ASN1_ITEMPTR pItem, CStream s, const sbyte* whichOID,
+                                ASN1_ITEMPTR **ppResults)
+{
+    SearchOIDInfo searchInfo = {0};
+    DynArray dynArray;
+    MSTATUS status;
+    TreeItem* pErrorItem;
+
+    /* always init DynArray to some stable state */
+    DYNARR_Init( sizeof(ASN1_ITEMPTR), &dynArray);
+
+    if ( NULL == pItem || NULL == whichOID || NULL == ppResults)
+    {
+        return ERR_NULL_POINTER;
+    }
+
+    *ppResults = 0;
+
+    if (0 == *whichOID)
+    {
+        return ERR_INVALID_ARG; /*empty string not allowed */
+    }
+
+    /* convert the string to a RELATIVE-OID */
+    /* check for a * wildcard at the end */
+    if (OK > (status = BEREncodeRelativeOID( whichOID, &searchInfo.rootOnly, &searchInfo.oid)))
+    {
+        goto exit;
+    }
+
+    /* now visit the tree */
+    searchInfo.pDynArray = &dynArray;
+    searchInfo.s = s;
+    searchInfo.isRelative = TRUE;
 
     pErrorItem = TREE_VisitTree(&(pItem->treeItem), SearchOIDFun, &searchInfo);
     /* if pErrorItem is not null, an error occurred */

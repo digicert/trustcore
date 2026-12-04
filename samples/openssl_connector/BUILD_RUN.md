@@ -129,8 +129,8 @@ export LD_LIBRARY_PATH=${PWD}/../../../lib:$LD_LIBRARY_PATH
 **Build and run openssl_server:**
 ```bash
 cd thirdparty/openssl-3.5.0/sample
-make clean openssl_server
 export LD_LIBRARY_PATH=${PWD}/../../../lib:$LD_LIBRARY_PATH
+make clean openssl_server
 ./openssl_server --ssl_port 1440 --ssl_certpath ${PWD}/../../../keystore/openssl_connector --ssl_server_cert openssl_ecdsa_crt.pem --ssl_server_keyblob openssl_ecdsa_key.pem
 ```
 
@@ -153,8 +153,8 @@ ${PWD}/thirdparty_app/openssl-3.5.0/apps/openssl s_client -CAfile keystore/opens
 **Build and run openssl_server:**
 ```bash
 cd thirdparty/openssl-3.5.0/sample
-make mauth=true clean openssl_server
 export LD_LIBRARY_PATH=${PWD}/../../../lib:$LD_LIBRARY_PATH
+make mauth=true clean openssl_server
 ./openssl_server --ssl_port 1440 --ssl_certpath ${PWD}/../../../keystore/openssl_connector --ssl_server_cert openssl_ecdsa_crt.pem --ssl_server_keyblob openssl_ecdsa_key.pem --ssl_ca_cert openssl_ec_ca_crt.pem
 ```
 
@@ -167,6 +167,67 @@ ${PWD}/thirdparty_app/openssl-3.5.0/apps/openssl s_client -CAfile keystore/opens
 **Expected Output:** You should see the connection established and mutual authentication completed in both terminals. Both server and client verify each other's certificates.
 
 **Tip:** Run `./openssl_server --h` to see all available command-line options.
+
+---
+
+### 5. MTC certificate verification
+
+Build the connector with the `--mtc` option, then build and start the sample
+server with MTC support. The three certificates share the supplied test key.
+
+**Build the connector from the repository root:**
+```bash
+./scripts/nanossl/openssl_connector/build_openssl_connector_cap.sh --openssl_3_5_0 --mtc
+```
+
+**Build and run openssl_server (Terminal 1):**
+```bash
+cd thirdparty/openssl-3.5.0/sample
+export LD_LIBRARY_PATH=${PWD}/../../../lib:$LD_LIBRARY_PATH
+make mtc=true clean openssl_server
+./openssl_server --ssl_port 1440 --ssl_server_cert landmark.pem --ssl_server_cert standalone.pem --ssl_server_cert traditional.pem --ssl_server_keyblob test-server-key.pem --ssl_certpath ${PWD}/../../../keystore/mtc
+```
+
+Run the following client commands from the repository root in a separate
+terminal using an MTC-capable OpenSSL client. Follow [Build the client](../nginx_mtc/README.md#3-build-the-client)
+and [Prepare fixtures and runtime](../nginx_mtc/README.md#4-prepare-fixtures-and-runtime)
+to build the client and set `CLIENT`. Each command tests a different
+certificate verification path; use a fresh server process for each test.
+
+First, record the expected SHA-256 fingerprints of the test certificates:
+```bash
+for cert in landmark standalone traditional; do
+   printf '%s: ' "$cert"
+   openssl x509 -in "keystore/mtc/${cert}.pem" -noout -fingerprint -sha256
+done
+```
+
+Each client command below prints and saves the presented certificate. After the
+handshake completes, press Ctrl+C to close the client, then run the matching
+`openssl x509` command to compare the received fingerprint with the expected
+one above.
+
+**MTC standalone certificate:**
+```bash
+"$CLIENT" s_client -connect 127.0.0.1:1440 -tls1_3 -servername b.example -verify_hostname b.example -verify_return_error -mtc_cas keystore/mtc/mtc-ca.pem -showcerts -crlf 2>&1 | tee /tmp/mtc-standalone-client.txt
+"$CLIENT" x509 -in /tmp/mtc-standalone-client.txt -noout -fingerprint -sha256
+```
+
+**MTC landmark certificate:**
+```bash
+"$CLIENT" s_client -connect 127.0.0.1:1440 -tls1_3 -servername b.example -verify_hostname b.example -verify_return_error -mtc_cas keystore/mtc/mtc-ca.pem -mtc_landmarks 32473.1:1:keystore/mtc/landmarks.txt -mtc_subtrees keystore/mtc/subtrees.txt -showcerts -crlf 2>&1 | tee /tmp/mtc-landmark-client.txt
+"$CLIENT" x509 -in /tmp/mtc-landmark-client.txt -noout -fingerprint -sha256
+```
+
+**Traditional certificate:**
+```bash
+"$CLIENT" s_client -connect 127.0.0.1:1440 -tls1_3 -servername b.example -verify_hostname b.example -verify_return_error -CAfile keystore/mtc/traditional-ca.pem -showcerts -crlf 2>&1 | tee /tmp/mtc-traditional-client.txt
+"$CLIENT" x509 -in /tmp/mtc-traditional-client.txt -noout -fingerprint -sha256
+```
+
+For each connection, confirm `Verification: OK`, `Verified peername: b.example`
+and `Verify return code: 0 (ok)`. The extracted fingerprint should match the
+certificate under test: `standalone.pem`, `landmark.pem` or `traditional.pem`.
 
 ---
 

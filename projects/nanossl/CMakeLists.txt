@@ -110,6 +110,7 @@ if(BUILD_FOR_OSI)
 else()
     option(CM_ENABLE_SSL_PROXY_CONNECT       "Enable ssl proxy support."       OFF)
 endif()
+option(CM_ENABLE_MTC                     "Enable MTC support."             OFF)
 
 include(../shared_cmake/osi.txt)
 
@@ -469,6 +470,10 @@ if(CM_BUILD_NANOSSL_LIB)
 
     if(CM_ENABLE_SP800_135)
         add_definitions(" -D__ENABLE_DIGICERT_SP800_135_ACVP__")
+    endif()
+
+    if(CM_ENABLE_MTC)
+        add_definitions(" -D__ENABLE_DIGICERT_MTC__")
     endif()
 
     buildflags(${TARGET_DIR} ${EXTRA_DEFINITIONS} MOCANA_FLAGS)

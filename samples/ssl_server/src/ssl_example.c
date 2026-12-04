@@ -212,7 +212,11 @@ extern memPartDescr *gMemPartDescr;
 static unsigned short  ssls_ServerPort     = SSL_DEFAULT_TCPIP_PORT;
 static char * 	       ssls_ServerName     = NULL;
 static char * 	       ssls_KeyStore       = NULL;
-static char * 	       ssls_ServerCert     = NULL;
+#define MAX_SERVER_CERTS (4)
+/* -ssl_server_cert may be repeated; each occurrence is its own cert chain
+ * entry (e.g. traditional, MTC standalone, MTC landmark) for the shared key */
+static char * 	       ssls_ServerCert[MAX_SERVER_CERTS] = { NULL };
+static ubyte4          ssls_ServerCertCount = 0;
 static char * 	       ssls_ServerChainIntCert = NULL;
 static char * 	       ssls_ServerChainCaCert = NULL;
 static char * 	       ssls_ServerBlob     = NULL;
@@ -2976,9 +2980,13 @@ static sbyte4
 initUpcallsAndCertStores()
 {
     int i;
+    ubyte4 j;
     certDescriptor certDesc = {0};
     certDescriptor certDescs[3] = {0};
+    certDescriptor extraCertDescs[MAX_SERVER_CERTS] = {0};
     SizedBuffer* certificates = malloc(sizeof(SizedBuffer) * 3);
+    CertificateChainEntry certEntries[MAX_SERVER_CERTS] = {0};
+    ubyte4 numEntries = 1;
     ubyte4 numCerts = 1;
     MSTATUS status;
     char * fullpath = NULL;
@@ -3066,7 +3074,7 @@ initUpcallsAndCertStores()
 #endif
 
 #if defined(__ENABLE_DIGICERT_PKCS12_CERT__)
-    SSL_CERT_UTILS_getFullPath(ssls_KeyStore, ssls_ServerCert, &fullpath);
+    SSL_CERT_UTILS_getFullPath(ssls_KeyStore, ssls_ServerCert[0], &fullpath);
     if(NULL != fullpath)
     {
 
@@ -3134,7 +3142,7 @@ exit1:
 
     }
 #else /* not define __ENABLE_DIGICERT_PKCS12_CERT__ */
-    SSL_CERT_UTILS_getFullPath(ssls_KeyStore, ssls_ServerCert, &fullpath);
+    SSL_CERT_UTILS_getFullPath(ssls_KeyStore, ssls_ServerCert[0], &fullpath);
     if(NULL != fullpath)
     {
 #if defined(__ENABLE_DIGICERT_DATA_PROTECTION__)
@@ -3277,14 +3285,59 @@ exit1:
         i++;
     }
 
+    certEntries[0].pCertificates = certificates;
+    certEntries[0].numCertificates = numCerts;
+
+    /* each additional -ssl_server_cert becomes its own chain entry, classified
+     * and stored by the cert store (e.g. MTC standalone / MTC landmark) */
+    for (j = 1; j < ssls_ServerCertCount; j++)
+    {
+        SSL_CERT_UTILS_getFullPath(ssls_KeyStore, ssls_ServerCert[j], &fullpath);
+        if (NULL == fullpath)
+        {
+            myPrintStringError("initUpcallsAndCertStores::SSL_CERT_UTILS_getFullPath()::file ", ssls_ServerCert[j]);
+            status = ERR_MEM_ALLOC_FAIL;
+            goto exit;
+        }
+
+#if defined(__ENABLE_DIGICERT_DATA_PROTECTION__)
+        status = DPM_readSignedFile(fullpath, &(extraCertDescs[j - 1].pCertificate), &(extraCertDescs[j - 1].certLength), TRUE, DPM_CERTS);
+#else
+        status = DIGICERT_readFile(fullpath, &(extraCertDescs[j - 1].pCertificate), &(extraCertDescs[j - 1].certLength));
+#endif
+        if (OK > status)
+        {
+            myPrintStringError("initUpcallsAndCertStores::DIGICERT_readFile()::file ", fullpath);
+            goto exit;
+        }
+
+        if (NULL == (certEntries[j].pCertificates = (SizedBuffer *) malloc(sizeof(SizedBuffer))))
+        {
+            status = ERR_MEM_ALLOC_FAIL;
+            goto exit;
+        }
+
+        certEntries[j].pCertificates[0].data = extraCertDescs[j - 1].pCertificate;
+        certEntries[j].pCertificates[0].length = extraCertDescs[j - 1].certLength;
+        extraCertDescs[j - 1].pCertificate = NULL;
+        certEntries[j].numCertificates = 1;
+        numEntries++;
+    }
+
 #endif /* End if else __ENABLE_DIGICERT_PKCS12_CERT__ */
 
     if (OK > (status = CERT_STORE_createStore(&pSslCertStore))) {
 		goto exit;
      }
 
-    if (OK > (status = CERT_STORE_addIdentityWithCertificateChain(
-            pSslCertStore, certificates, numCerts, certDesc.pKeyBlob, certDesc.keyBlobLength))) {
+#if defined(__ENABLE_DIGICERT_PKCS12_CERT__)
+    status = CERT_STORE_addIdentityWithCertificateChain(
+            pSslCertStore, certificates, numCerts, certDesc.pKeyBlob, certDesc.keyBlobLength);
+#else
+    status = CERT_STORE_addIdentityWithMultiCertificateChain(
+            pSslCertStore, NULL, 0, certEntries, numEntries, certDesc.pKeyBlob, certDesc.keyBlobLength);
+#endif
+    if (OK > status) {
         goto exit;
     }
 
@@ -3444,6 +3497,25 @@ exit:
     if (certificates)
         CRYPTO_UTILS_freeCertificates(&certificates, numCerts);
 
+    for (i = 1; i < MAX_SERVER_CERTS; i++)
+    {
+        if (NULL != extraCertDescs[i - 1].pCertificate)
+        {
+            FREE(extraCertDescs[i - 1].pCertificate);
+            extraCertDescs[i - 1].pCertificate = 0;
+        }
+
+        if (NULL != certEntries[i].pCertificates)
+        {
+            if (NULL != certEntries[i].pCertificates[0].data)
+            {
+                FREE(certEntries[i].pCertificates[0].data);
+            }
+            FREE(certEntries[i].pCertificates);
+            certEntries[i].pCertificates = NULL;
+        }
+    }
+
 #ifdef __ENABLE_DIGICERT_TAP__
     CRYPTO_uninitAsymmetricKey(&asymKey, NULL);
 
@@ -3472,9 +3544,15 @@ uninitUpcallsAndCertStores()
     {
         DIGI_FREE((void **)&ssls_KeyStore);
     }
-    if (NULL != ssls_ServerCert)
     {
-        DIGI_FREE((void **)&ssls_ServerCert);
+        ubyte4 certIdx;
+        for (certIdx = 0; certIdx < MAX_SERVER_CERTS; certIdx++)
+        {
+            if (NULL != ssls_ServerCert[certIdx])
+            {
+                DIGI_FREE((void **)&ssls_ServerCert[certIdx]);
+            }
+        }
     }
     if (NULL != ssls_ServerChainIntCert)
     {
@@ -3597,7 +3675,7 @@ SSL_EXAMPLE_displayHelp(char *prog)
 	(void) printf("    -ssl_port <port>                   SSL server port\n");
 	(void) printf("    -ssl_servername <server_name>      SSL server name\n");
 	(void) printf("    -ssl_certpath <path_to_files>      directory path to the cert files\n");
-	(void) printf("    -ssl_server_cert <cert_name>       name of the server cert \n");
+	(void) printf("    -ssl_server_cert <cert_name>       name of the server cert (repeatable: one chain per cert type)\n");
 	(void) printf("    -ssl_server_chain_ca <cert_name>   name of the server root CA cert\n");
 	(void) printf("    -ssl_server_chain_int <cert_name>  name of the server intermediate CA cert\n");
 	(void) printf("    -ssl_server_keyblob <blob_name>    name of the server keyblob\n");
@@ -3698,7 +3776,11 @@ SSL_EXAMPLE_getArgs(int argc, char *argv[])
 			{
 				if (++i < argc)
 				{
-					setStringParameter(&ssls_ServerCert, argv[i]);
+					if (ssls_ServerCertCount < MAX_SERVER_CERTS)
+					{
+						setStringParameter(&ssls_ServerCert[ssls_ServerCertCount], argv[i]);
+						ssls_ServerCertCount++;
+					}
 					serverCertSet = 1;
 				}
 				continue;
@@ -3832,7 +3914,8 @@ SSL_EXAMPLE_getArgs(int argc, char *argv[])
 	}
 	if (!serverCertSet)
 	{
-		setStringParameter(&ssls_ServerCert, SSLS_DEF_SERVERCERT);
+		setStringParameter(&ssls_ServerCert[0], SSLS_DEF_SERVERCERT);
+		ssls_ServerCertCount = 1;
 	}
 	if (!serverBlobSet)
 	{
@@ -3910,7 +3993,7 @@ SSL_EXAMPLE_main(void* dummy)
 	myPrintIntNL("ssls_ServerPort: ", ssls_ServerPort);
 	myPrintStringNL("ssls_ServerName: ", ssls_ServerName);
 	myPrintStringNL("ssls_KeyStore: ", ssls_KeyStore);
-	myPrintStringNL("ssls_ServerCert: ", ssls_ServerCert);
+	myPrintStringNL("ssls_ServerCert: ", ssls_ServerCert[0]);
 	myPrintStringNL("ssls_ServerChainIntCert: ", ssls_ServerChainIntCert);
 	myPrintStringNL("ssls_ServerChainCaCert: ", ssls_ServerChainCaCert);
 	myPrintStringNL("ssls_ServerBlob: ", ssls_ServerBlob);
@@ -3989,7 +4072,6 @@ exit:
 #endif
     (void) DIGI_FREE((void **)&ssls_ServerName);
 	(void) DIGI_FREE((void **)&ssls_KeyStore);
-	(void) DIGI_FREE((void **)&ssls_ServerCert);
 	(void) DIGI_FREE((void **)&ssls_ServerChainIntCert);
 	(void) DIGI_FREE((void **)&ssls_ServerChainCaCert);
 	(void) DIGI_FREE((void **)&ssls_ServerBlob);

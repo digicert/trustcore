@@ -59,6 +59,15 @@ enum
     decipherOnly = 8
 };
 
+/* Classification of a Certificate per draft-ietf-plants-merkle-tree-certs */
+typedef enum
+{
+    mtc_certType_none = 0,         /* traditional, directly-signed certificate */
+    mtc_certType_ca,               /* MTC CA certificate (Section 5.5) */
+    mtc_certType_standalone,       /* MTC standalone leaf certificate (Section 6.3) */
+    mtc_certType_landmarkRelative  /* MTC landmark-relative leaf certificate (Section 6.4) */
+} MtcCertificateType;
+
 struct RSAKey;
 #if (defined(__ENABLE_DIGICERT_ECC__))
 struct ECCKey;
@@ -492,6 +501,24 @@ X509_getCertExtension( struct ASN1_ITEM* pExtensionsSeq, CStream s,
 MOC_EXTERN MSTATUS
 X509_getCertificateExtensions(struct ASN1_ITEM* pCertificate,
                               struct ASN1_ITEM** ppExtensions);
+
+/** Classify a parsed Certificate as a traditional (directly-signed)
+ * certificate, an MTC CA certificate, or an MTC leaf certificate (standalone
+ * or landmark-relative), per draft-ietf-plants-merkle-tree-certs.
+ * <p>This only classifies the certificate; it does not perform full
+ * validation of the Merkle Tree CA extension's mandatory fields (see
+ * CERT_STORE_validateMtcCaCertificate in cert_store.c for that).
+ *
+ * @param pCertificate  The outer Certificate ASN1_ITEM (as returned by
+ *                       X509_parseCertificate / ASN1_FIRST_CHILD on its root).
+ * @param s             CStream backing pCertificate.
+ * @param pType         On success, the classification of the certificate.
+ *
+ * @return     \c OK (0) if successful; otherwise a negative number error code.
+ */
+MOC_EXTERN MSTATUS
+X509_getMtcCertificateType(struct ASN1_ITEM* pCertificate, CStream s,
+                           MtcCertificateType *pType);
 
 MOC_EXTERN MSTATUS
 X509_getCertSignAlgoType(struct ASN1_ITEM* pSignAlgoId, CStream s,

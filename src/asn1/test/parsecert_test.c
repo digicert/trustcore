@@ -1392,8 +1392,10 @@ int extractDN_test( const char* fileName, int hint)
     CStream cs;
     ASN1_ITEMPTR pRootItem = 0;
     certDistinguishedName retDN;
+    ubyte4 i, j;
     int retVal = 0;
 
+    DIGI_MEMSET( (ubyte*) &retDN, 0, sizeof(retDN));
 
     status = DIGICERT_readFile( fileName, &pCert, &certLen);
     retVal += UNITTEST_STATUS(hint, status);
@@ -1411,6 +1413,36 @@ int extractDN_test( const char* fileName, int hint)
                                              cs, 1, &retDN);
 
 exit:
+
+    /* free the fields allocated by X509_extractDistinguishedNames -- retDN
+       itself is stack allocated so CA_MGMT_freeCertDistinguishedName can't be used */
+    if (retDN.pDistinguishedName)
+    {
+        for (i = 0; i < retDN.dnCount; ++i)
+        {
+            relativeDN* pRDN = retDN.pDistinguishedName + i;
+
+            for (j = 0; j < pRDN->nameAttrCount; ++j)
+            {
+                if (pRDN->pNameAttr[j].value)
+                {
+                    FREE(pRDN->pNameAttr[j].value);
+                }
+            }
+            FREE(pRDN->pNameAttr);
+        }
+        FREE(retDN.pDistinguishedName);
+    }
+
+    if (retDN.pStartDate)
+    {
+        FREE(retDN.pStartDate);
+    }
+
+    if (retDN.pEndDate)
+    {
+        FREE(retDN.pEndDate);
+    }
 
     if (pRootItem)
     {

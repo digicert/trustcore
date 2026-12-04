@@ -1,0 +1,10 @@
+openssl_conf = openssl_init
+[openssl_init]
+providers = providers
+[providers]
+digi = digi_section
+default = default_section
+[digi_section]
+activate = 1
+[default_section]
+activate = 1

@@ -58,3 +58,8 @@ build/
 projects/platform/build/
 samples/bin/
 pki_certs/
+
+# MC-128: reproducibly provisioned OpenSSL dependency, never vendor build output
+/thirdparty/openssl-3.5.0/
+__pycache__/
+*.pyc

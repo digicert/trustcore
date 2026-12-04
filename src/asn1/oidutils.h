@@ -28,4 +28,9 @@
     The oid buffer was allocated with MALLOC and must be freed using FREE */
 MOC_EXTERN MSTATUS BEREncodeOID( const sbyte* oidStr, byteBoolean* wildCard, ubyte** oid);
 
+/* same as BEREncodeOID but encodes as a RELATIVE-OID (tag 0x0D): unlike an
+    absolute OID, the first two arcs are not combined into a single value.
+    The oid buffer was allocated with MALLOC and must be freed using FREE */
+MOC_EXTERN MSTATUS BEREncodeRelativeOID( const sbyte* oidStr, byteBoolean* wildCard, ubyte** oid);
+
 #endif /* #ifndef __OIDUTILS_HEADER__ */

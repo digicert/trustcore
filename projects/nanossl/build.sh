@@ -127,6 +127,7 @@ function show_usage
   echo "   --disable-weak-ciphers - Build ssl server example with ssl weak ciphers disabled."
   echo "   --ssl-example-smart-card - Build ssl server example with ssl smart card."
   echo "   --enable-no-cipher-match - Build DTLS server for no cipher match condition to stop the timer."
+  echo "   --mtc               - Enable MTC specific build options."
   echo "     ssl_server      - Build the SSl Server."
   echo "     ssl_server_async - Build the SSl Async Server."
   echo "     ssl_client      - Build the SSL Client."
@@ -723,6 +724,10 @@ do
         --enable-no-cipher-match)
             echo "Building DTLS server for no cipher match to stop the timer..."
             BUILD_OPTIONS+=" -DCM_ENABLE_ERR_SSL_NO_CIPHER_MATCH=ON"
+            ;;
+        --mtc)
+            echo "Building with MTC specific options..."
+            BUILD_OPTIONS+=" -DCM_ENABLE_MTC=ON"
             ;;
         openssl_shim_lib)
             echo "Build the openssl_shim library...";
