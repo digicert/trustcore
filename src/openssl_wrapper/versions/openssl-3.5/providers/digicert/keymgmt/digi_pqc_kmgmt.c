@@ -255,6 +255,8 @@ static int digiprov_pqc_import(void *keydata, int selection, const OSSL_PARAM pa
     return digiprov_pqc_set_params_internal(pKey, params, TRUE);
 }
 
+static byteBoolean digiprov_pqc_cid_is_mldsa(size_t cid);
+
 static int digiprov_pqc_export(void *keydata, int selection, OSSL_CALLBACK *param_cb, void *cbarg)
 {
     MSTATUS status = OK;
@@ -265,6 +267,7 @@ static int digiprov_pqc_export(void *keydata, int selection, OSSL_CALLBACK *para
     ubyte4 priLen = 0;
     ubyte *pPub = NULL;
     ubyte4 pubLen = 0;
+    const char *privateParam = OSSL_PKEY_PARAM_PRIV_KEY;
     int ret = 0;
 
     if (!digiprov_is_running())
@@ -285,7 +288,13 @@ static int digiprov_pqc_export(void *keydata, int selection, OSSL_CALLBACK *para
             if (OK != status)
                 goto exit;
 
-            if (!ossl_param_build_set_octet_string(tmpl, params, OSSL_PKEY_PARAM_PRIV_KEY, (unsigned char *) pPri, (size_t) priLen))
+            /* the SDK only stores ML-DSA private key material in seed form, not an expanded
+               key; advertising it under PRIV_KEY breaks stock OpenSSL's strict length check
+               in cross-provider re-import paths (e.g. PEM encoding), so use SEED instead */
+            if (digiprov_pqc_cid_is_mldsa(pKey->cid))
+                privateParam = OSSL_PKEY_PARAM_ML_DSA_SEED;
+
+            if (!ossl_param_build_set_octet_string(tmpl, params, privateParam, (unsigned char *) pPri, (size_t) priLen))
                 goto exit;
         }
 
@@ -325,33 +334,53 @@ exit:
     return ret;
 }
 
-static const OSSL_PARAM PQC_KEY_TYPES[] =
+static const OSSL_PARAM PQC_IMPORT_TYPES_BASE[] =
 {
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
     OSSL_PARAM_END
 };
 
-static const OSSL_PARAM *digiprov_pqc_import_types(int selection)
+static const OSSL_PARAM PQC_IMPORT_TYPES_MLDSA[] =
 {
-    static const OSSL_PARAM importTypes[] =
-    {
-        OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
-        OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
-        OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, NULL, 0),
-        OSSL_PARAM_END
-    };
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, NULL, 0),
+    OSSL_PARAM_END
+};
 
-    if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) != 0)
-        return importTypes;
-    return NULL;
+static const OSSL_PARAM PQC_EXPORT_TYPES_BASE[] =
+{
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
+    OSSL_PARAM_END
+};
+
+/* export() never emits OSSL_PKEY_PARAM_PRIV_KEY for ML-DSA, only the seed */
+static const OSSL_PARAM PQC_EXPORT_TYPES_MLDSA[] =
+{
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, NULL, 0),
+    OSSL_PARAM_END
+};
+
+static byteBoolean digiprov_pqc_cid_is_mldsa(size_t cid)
+{
+    return (cid == cid_PQC_MLDSA_44 || cid == cid_PQC_MLDSA_65 || cid == cid_PQC_MLDSA_87) ? TRUE : FALSE;
 }
 
-static const OSSL_PARAM *digiprov_pqc_export_types(int selection)
+static const OSSL_PARAM *digiprov_pqc_import_types_cid(int selection, size_t cid)
 {
-    if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) != 0)
-        return PQC_KEY_TYPES;
-    return NULL;
+    if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
+        return NULL;
+    return digiprov_pqc_cid_is_mldsa(cid) ? PQC_IMPORT_TYPES_MLDSA : PQC_IMPORT_TYPES_BASE;
+}
+
+static const OSSL_PARAM *digiprov_pqc_export_types_cid(int selection, size_t cid)
+{
+    if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
+        return NULL;
+    return digiprov_pqc_cid_is_mldsa(cid) ? PQC_EXPORT_TYPES_MLDSA : PQC_EXPORT_TYPES_BASE;
 }
 
 static int digiprov_pqc_get_params(void *key, OSSL_PARAM params[])
@@ -431,6 +460,31 @@ static int digiprov_pqc_get_params(void *key, OSSL_PARAM params[])
         }
     }
 
+    /* the SDK only stores ML-DSA private key material in seed form; export()'s
+       cross-provider PEM translate path uses the seed only (its own length check
+       expects the full expanded key, not a 32-byte seed), but get_params() must
+       still answer PRIV_KEY here too for same-provider consumers (e.g. this
+       connector's own ossl_QsPkeyToBlob) that fetch it directly */
+    if (digiprov_pqc_cid_is_mldsa(pKey->cid) &&
+        (p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_ML_DSA_SEED)) != NULL)
+    {
+        if (NULL == pPri)
+        {
+            status = CRYPTO_INTERFACE_QS_getPrivateKeyAlloc((QS_CTX *) pKey->pKeyData, &pPri, &priLen);
+            if (OK != status)
+            {
+                ret = 0;
+                goto exit;
+            }
+        }
+
+        if (!OSSL_PARAM_set_octet_string(p, (void *) pPri, (size_t) priLen))
+        {
+            ret = 0;
+            goto exit;
+        }
+    }
+
     /* For now treat an encoded public key the same, once the encoding specs are standardized we can change this */
     if ((p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY)) != NULL)
     {
@@ -466,7 +520,7 @@ exit:
     return ret;
 }
 
-static const OSSL_PARAM digiprov_pqc_gettable_params[] =
+static const OSSL_PARAM PQC_GETTABLE_PARAMS_BASE[] =
 {
     OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_BITS, NULL),
     OSSL_PARAM_int(OSSL_PKEY_PARAM_MAX_SIZE, NULL),
@@ -475,6 +529,22 @@ static const OSSL_PARAM digiprov_pqc_gettable_params[] =
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY, NULL, 0),
     OSSL_PARAM_END
 };
+
+static const OSSL_PARAM PQC_GETTABLE_PARAMS_MLDSA[] =
+{
+    OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_BITS, NULL),
+    OSSL_PARAM_int(OSSL_PKEY_PARAM_MAX_SIZE, NULL),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY, NULL, 0),
+    OSSL_PARAM_END
+};
+
+static const OSSL_PARAM *digiprov_pqc_gettable_params_cid(size_t cid)
+{
+    return digiprov_pqc_cid_is_mldsa(cid) ? PQC_GETTABLE_PARAMS_MLDSA : PQC_GETTABLE_PARAMS_BASE;
+}
 
 static int digiprov_pqc_match_public_param(DP_PQC_KEY *pKey, const OSSL_PARAM *pParam)
 {
@@ -902,20 +972,33 @@ static int digiprov_pqc_validate(const void *keydata, int selection, int checkty
     {\
         return digiprov_pqc_gen_init(provctx, selection, cid, secSize, params);\
     }\
+    static const OSSL_PARAM *digiprov_##alg##_gettable_params(void *provctx)\
+    {\
+        MOC_UNUSED(provctx);\
+        return digiprov_pqc_gettable_params_cid(cid);\
+    }\
+    static const OSSL_PARAM *digiprov_##alg##_import_types(int selection)\
+    {\
+        return digiprov_pqc_import_types_cid(selection, cid);\
+    }\
+    static const OSSL_PARAM *digiprov_##alg##_export_types(int selection)\
+    {\
+        return digiprov_pqc_export_types_cid(selection, cid);\
+    }\
     const OSSL_DISPATCH digiprov_##alg##_keymgmt_functions[] = { \
         { OSSL_FUNC_KEYMGMT_NEW,                 (void (*)(void))digiprov_##alg##_new_key }, \
         { OSSL_FUNC_KEYMGMT_FREE,                (void (*)(void))digiprov_pqc_key_free }, \
         { OSSL_FUNC_KEYMGMT_GET_PARAMS,          (void (*)(void))digiprov_pqc_get_params }, \
-        { OSSL_FUNC_KEYMGMT_GETTABLE_PARAMS,     (void (*)(void))digiprov_pqc_gettable_params }, \
+        { OSSL_FUNC_KEYMGMT_GETTABLE_PARAMS,     (void (*)(void))digiprov_##alg##_gettable_params }, \
         { OSSL_FUNC_KEYMGMT_SET_PARAMS,          (void (*)(void))digiprov_pqc_set_params }, \
         { OSSL_FUNC_KEYMGMT_SETTABLE_PARAMS,     (void (*)(void))digiprov_pqc_settable_params }, \
         { OSSL_FUNC_KEYMGMT_HAS,                 (void (*)(void))digiprov_pqc_has }, \
         { OSSL_FUNC_KEYMGMT_MATCH,               (void (*)(void))digiprov_pqc_match }, \
         { OSSL_FUNC_KEYMGMT_VALIDATE,            (void (*)(void))digiprov_pqc_validate }, \
         { OSSL_FUNC_KEYMGMT_IMPORT,              (void (*)(void))digiprov_pqc_import }, \
-        { OSSL_FUNC_KEYMGMT_IMPORT_TYPES,        (void (*)(void))digiprov_pqc_import_types }, \
+        { OSSL_FUNC_KEYMGMT_IMPORT_TYPES,        (void (*)(void))digiprov_##alg##_import_types }, \
         { OSSL_FUNC_KEYMGMT_EXPORT,              (void (*)(void))digiprov_pqc_export }, \
-        { OSSL_FUNC_KEYMGMT_EXPORT_TYPES,        (void (*)(void))digiprov_pqc_export_types }, \
+        { OSSL_FUNC_KEYMGMT_EXPORT_TYPES,        (void (*)(void))digiprov_##alg##_export_types }, \
         { OSSL_FUNC_KEYMGMT_GEN_INIT,            (void (*)(void))digiprov_##alg##_gen_init }, \
         { OSSL_FUNC_KEYMGMT_GEN,                 (void (*)(void))digiprov_pqc_gen }, \
         { OSSL_FUNC_KEYMGMT_GEN_CLEANUP,         (void (*)(void))digiprov_pqc_gen_cleanup }, \
