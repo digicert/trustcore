@@ -51,6 +51,7 @@ function show_usage
   echo "   --des             - Build with single DES"
   echo "   --arc4            - Build with ARC4"
   echo "   --proxy           - Build with http proxy support"
+  echo "   --id-callback     - Enable ID serialization/deserialization callbacks."
   echo "   --cvc             - Build with cvc certificates"
   echo ""
   exit -1
@@ -305,6 +306,9 @@ do
         --proxy)
             echo "Build with http proxy support"
             BUILD_OPTIONS+=" -DCM_ENABLE_PROXY=ON"
+            ;;
+        --id-callback)
+            BUILD_OPTIONS+=" -DCM_ENABLE_ID_CALLBACK=ON"
             ;;
         --cvc)
             echo "Build with cv certificate support"

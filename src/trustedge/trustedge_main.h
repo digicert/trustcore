@@ -161,6 +161,13 @@ int TRUSTEDGE_setMountPoint(unsigned char *pNewMountPath);
 /**
  * @brief Initialize the underlying TrustEdge/Digicert libraries.
  *
+ * With ID callbacks enabled, registers file-backed sample callbacks for missing
+ * callbacks. IDs are file paths; keys are saved unencrypted in DER form.
+ * TRUSTEDGE_utilsWriteKeyAndCert uses <keystore keys directory>/<base name>.der
+ * as the ID. Use a private keystore directory and trusted paths, or replace the
+ * sample callbacks with secure storage callbacks. Registration is process-wide
+ * and must be completed before concurrent crypto operations.
+ *
  * @return  \c OK (0) if successful, otherwise a negative number error
  *          code from merrors.h
  */

@@ -2746,7 +2746,12 @@ static MSTATUS TRUSTEDGE_mainEstTapCallback(
 
 extern int TRUSTEDGE_init(void)
 {
-    return (int) DIGICERT_initDigicert();
+    MSTATUS status = DIGICERT_initDigicert();
+#ifdef __ENABLE_DIGICERT_ID_CALLBACK__
+    if (OK == status)
+        TRUSTEDGE_utilsInitIdCallbacks();
+#endif
+    return (int) status;
 }
 
 /*----------------------------------------------------------------------------*/
@@ -2832,7 +2837,7 @@ int TRUSTEDGE_main(int argc, char *ppArgv[])
     }
 #endif
 
-    status = DIGICERT_initDigicert();
+    status = (MSTATUS) TRUSTEDGE_init();
     if (OK != status)
     {
         DB_PRINT(
@@ -3650,7 +3655,7 @@ extern int TRUSTEDGE_launch(enum TrustedgeMode mode)
     RTOS_THREAD clientTid = RTOS_THREAD_INVALID;
 
     /* ok if DIGICERT_initDigicert called more than once, will be idempotent */
-    status = DIGICERT_initDigicert();
+    status = (MSTATUS) TRUSTEDGE_init();
     if (OK != status)
     {
         MSG_LOG_print(MSG_LOG_ERROR,
