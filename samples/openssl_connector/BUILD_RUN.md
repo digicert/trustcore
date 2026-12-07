@@ -1,4 +1,4 @@
-# OpenSSL Connector Build and Run Instructions
+# OpenSSL Connector Build and Run Instructions 
 
 > **Note:** Run all commands from the root of the repository.
 
