@@ -4,10 +4,17 @@ These tests run a local TLS 1.3 NGINX server with the NanoSSL OpenSSL connector
 and a separate MTC-capable OpenSSL client. They do not modify system OpenSSL,
 reload production NGINX, or deploy certificates.
 
-Run the commands below from the repository root on Linux. The fixtures in
-`keystore/mtc/` include a deliberately public, disposable private key. Use
-them only for local tests, never for a real service. Keep other private keys,
-runtime directories, and build outputs out of Git.
+Run the commands below on Linux from the repository root. For example, if the checkout is `~/trustcore`:
+
+```bash
+cd ~/trustcore
+```
+
+Replace this path with your checkout location if different. Commands that
+temporarily change directory say so explicitly. The fixtures in `keystore/mtc/`
+include a deliberately public, disposable private key. Use them only for local
+tests, never for a real service. Keep other private keys, runtime directories,
+and build outputs out of Git.
 
 There are three kinds of checks:
 
@@ -21,22 +28,35 @@ The examples use the public test fixtures in `keystore/mtc/`, `thirdparty/` and
 `lib/` for the connector build, and `mtc-runtime/` for test output. The
 separate MTC client is placed under `$HOME/mtc-build-deps/`.
 
-## 1. Start the container
+## Start here
 
-The integration scripts require a local Podman container. The following is
-one example setup; if you already have a suitable container, you can use it
-instead. The offline Python tests do not require a container.
+- **Automated integration:** follow sections 1-5.
+- **Manual certificate selection:** follow sections 1-4, then section 6.
+- **Renewal and additional tests:** sections 7-8 are optional.
 
-Use the included fixtures, or set `FIXTURE_DIR` to your own fixture directory:
+## 1. Build the OpenSSL connector
 
-```bash
-export FIXTURE_DIR="$PWD/keystore/mtc"
-```
+The connector lets compatible OpenSSL applications use NanoSSL for TLS and DigiCert’s crypto implementations through the OpenSSL provider. The build produces a set of
+libraries, including:
 
-The name `mtc-al2023` is an example, not a standard container name. If you
-choose another name, use it in all commands below. If you already created
-this example container, start it with `podman start mtc-al2023`. It must have
-the repository mounted at the same absolute path. Otherwise, create it once:
+- `libopenssl_shim.so`: the OpenSSL SSL/TLS compatibility API. The build
+  creates `libssl.so` and `libssl.so.3` links to this library.
+- `libnanossl.so`: the NanoSSL TLS implementation.
+- `libcrypto.so`: the patched OpenSSL crypto library and provider integration.
+- `libnanocrypto.so`: the native cryptographic implementation.
+- Supporting libraries, including certificate and crypto-interface libraries.
+
+The examples use the libraries together from `lib/`.
+
+### Start the build container
+
+This example builds the connector in the same Podman container where NGINX
+runs. You can build on a host instead, but libraries used in the container
+must be compatible with its architecture and runtime dependencies.
+
+If you already created `mtc-al2023`, start it with `podman start mtc-al2023`;
+it must have the repository mounted at the same absolute path and the packages
+below installed. Otherwise, create it and install the build tools:
 
 ```bash
 podman run -d --name mtc-al2023 --network host \
@@ -44,19 +64,19 @@ podman run -d --name mtc-al2023 --network host \
   public.ecr.aws/amazonlinux/amazonlinux:2023 sleep infinity
 podman exec mtc-al2023 dnf install -y \
   gcc gcc-c++ make cmake perl patch git python3 openssl-devel \
-  zlib-devel pcre2-devel nginx-1.30.5-1.amzn2023.0.1
-podman exec mtc-al2023 nginx -v
+  zlib-devel pcre2-devel
 ```
 
 The repository and all fixture and runtime paths must be accessible at the
 same absolute paths inside the container. The example mounts the repository
 read-write; if your fixtures are outside it, add a separate read-only mount for
 their directory. `--network host` shares the host network; the test servers
-listen on loopback (`127.0.0.1`).
+listen on loopback (`127.0.0.1`). If you choose a different container name,
+use it in all commands below.
 
-## 2. Prepare and build the connector
+### Prepare and build
 
-Start with a fresh OpenSSL 3.5.0 source tree. The connector patches and
+Start with a **fresh OpenSSL 3.5.0 source tree**. The connector patches and
 provider sources are specific to this version. Do not extract over an existing
 `thirdparty/openssl-3.5.0` tree.
 
@@ -69,6 +89,12 @@ podman exec mtc-al2023 bash -c 'cd scripts/openssl && ./apply-patch.sh openssl-3
 ```
 
 Check the patch output for failures before building. If there is failure, start again with a fresh tree.
+
+**Build output warning:** the script removes existing `.so` and `.a` files
+from the repository's `lib/` output directory, and `.a` files from
+`bin_static/`. Preserve any outputs you need first.
+
+Build the OpenSSL connector with **MTC enabled** (`--mtc`):
 
 ```bash
 podman exec -e MAKEFLAGS=-j4 mtc-al2023 \
@@ -84,10 +110,29 @@ This build enables PSK and 0-RTT. For a build without them, add `--disable-psk
 The connector's OpenSSL 3.5 QUIC entry points are unsupported stubs: this
 setup tests TCP TLS, not HTTP/3.
 
-## 3. Build the client
+## 2. Set up NGINX
 
-The suite uses a public MTC-capable OpenSSL client, without a private client
-patch. If you already have one, skip the clone and build steps.
+NGINX is the server application in this example. To see the NGINX package
+versions available from the container's configured repositories, optionally run:
+
+```bash
+podman exec mtc-al2023 dnf --showduplicates list nginx
+```
+
+Install the example prebuilt version in the same container and check it:
+
+```bash
+podman exec mtc-al2023 dnf install -y nginx-1.30.5-1.amzn2023.0.1
+podman exec mtc-al2023 nginx -v
+```
+
+The test scripts start an isolated NGINX process and point it at the connector
+libraries using `LD_LIBRARY_PATH`. They also set a test-specific OpenSSL
+provider configuration. They do not replace the container's system OpenSSL.
+
+## 3. Build an MTC-capable OpenSSL client
+
+The client is a **separate public OpenSSL implementation**. The suite uses it to connect to NGINX and verify MTCs. If you already have a suitable client, skip the clone and build steps.
 
 ```bash
 git clone https://github.com/bob-beck/openssl.git "$HOME/mtc-build-deps/openssl-mtc"
@@ -117,6 +162,12 @@ recognized `MTC Proof` certificate signature algorithm.
 
 ## 4. Prepare fixtures and runtime
 
+Use the included fixtures, or set `FIXTURE_DIR` to your own fixture directory:
+
+```bash
+export FIXTURE_DIR="$PWD/keystore/mtc"
+```
+
 The included fixtures are for `b.example` and are **public test data**:
 
 | File in `keystore/mtc/` | Purpose |
@@ -128,24 +179,27 @@ The included fixtures are for `b.example` and are **public test data**:
 | `mtc-ca.pem`, `traditional-ca.pem` | Client trust for the MTC and traditional certificates |
 | `landmarks.txt`, `subtrees.txt` | Landmark state and trusted subtree hashes for the manual landmark test |
 
-All three leaf certificates use the same ML-DSA-44 public key. The traditional
-CA also uses ML-DSA-44; the MTC certificates use MTC proofs. All five
-certificates expire on 31 December 2030 at 23:59:59 UTC. Regenerate the
-fixture set before expiry, keeping the certificates, key, CA and landmark data
-consistent.
+All three leaf certificates share the same ML-DSA-44 public key. The
+traditional CA also uses ML-DSA-44; the MTC certificates use MTC proofs.
+All five certificates expire on 31 December 2030 at 23:59:59 UTC. Regenerate
+the fixture set before expiry, keeping the certificates, key, CA and landmark
+data consistent.
 
-The automated suite requires a **standalone** MTC, its matching private key and
-an MTC CA. The MTC must contain a nonempty, byte-aligned inclusion proof. The
-suite generates a temporary, self-signed traditional certificate with the same
-hostname and key. It uses this certificate to test fallback selection, MTC-only
-client rejection and rejection of a non-MTC renewal candidate.
+The examples use the certificates differently:
 
-The suite creates a certificate-only copy of the MTC. If the supplied PEM
-also contains a `CERTIFICATE PROPERTIES` block, that block is left out of the
-copy. The renewal tests need certificate-only PEM; the certificate itself is
-unchanged. The suite does not change the supplied files. The included traditional
-certificate and CA are used by the manual selection example; the certificate
-is also used by the standalone renewal example.
+- **Automated integration:** requires the standalone MTC, its matching key and
+  MTC CA. The MTC must contain a nonempty, byte-aligned inclusion proof. The
+  suite generates a temporary self-signed traditional certificate with the
+  same hostname and key for fallback, rejection and renewal tests.
+- **Manual single-certificate test:** serves the standalone MTC.
+- **Manual selection test:** serves the included traditional, standalone and
+  landmark-relative certificates to demonstrate certificate selection.
+- **Local renewal example:** uses the included traditional certificate and a
+  certificate-only copy of the standalone MTC.
+
+The automated suite also creates a certificate-only copy of the MTC for its
+renewal tests, omitting any `CERTIFICATE PROPERTIES` block. It does not change
+the supplied certificate or fixture files.
 
 To generate replacement fixtures, see the upstream
 [MTC demo generator](https://github.com/ietf-plants-wg/merkle-tree-certs/tree/main/demo);
@@ -262,7 +316,10 @@ Use this when you want to run the client yourself, including for a
 landmark-relative certificate. It starts a server only; it does not run the
 automated checks.
 
-Start a single-certificate server in one terminal:
+### NGINX server with one certificate
+
+Start a local NGINX server using the connector and the standalone MTC in one
+terminal:
 
 ```bash
 python3 tests/nginx_mtc/local_integration.py --manual \
@@ -271,8 +328,15 @@ python3 tests/nginx_mtc/local_integration.py --manual \
   --hostname "$MTC_HOST" --runtime-dir "$PWD/mtc-runtime" --port 2222
 ```
 
-To test certificate selection with the included traditional certificate,
-standalone MTC and landmark-relative MTC, all of which match the same key:
+### NGINX server with three certificates
+
+Alternatively, start a local NGINX server using the connector with three
+certificates that share the same key (use one server command or the other,
+not both on the same port):
+
+- Traditional certificate.
+- Standalone MTC.
+- Landmark-relative MTC.
 
 ```bash
 python3 tests/nginx_mtc/local_integration.py --manual \
@@ -283,13 +347,15 @@ python3 tests/nginx_mtc/local_integration.py --manual \
   --runtime-dir "$PWD/mtc-runtime" --port 2222
 ```
 
+### Connect to the server
+
 The server prints a fingerprint for each configured certificate. Compare the
 received fingerprint with these values to identify the selection. This does
 not directly inspect whether the certificates occupy the same store identity.
 
 Omit `--port` for an automatically selected port. Wait for `READY`, then
 connect from another terminal. In that terminal, run from the repository root
-and set `FIXTURE_DIR` and the variables from sections 1 and 4 again. If you
+and set `FIXTURE_DIR` and the variables from section 4 again. If you
 omitted `--port`, replace `2222` below with the port printed after `READY`:
 
 ```bash
@@ -478,7 +544,7 @@ podman exec mtc-al2023 ctest --test-dir mtc-runtime/ctest-build --output-on-fail
 
 `CONNECTOR_LIB_DIR` selects the built connector libraries, `OPENSSL_INCLUDE_DIR`
 their matching OpenSSL headers, and `PROVIDER_CONFIG` the checked-in file above.
-Set `EXPECT_0RTT` to match the build: `ON` for the build in section 2, or `OFF`
+Set `EXPECT_0RTT` to match the build: `ON` for the build in section 1, or `OFF`
 if built without 0-RTT. These tests link the connector, not system libssl:
 
 | C test | What it checks |
