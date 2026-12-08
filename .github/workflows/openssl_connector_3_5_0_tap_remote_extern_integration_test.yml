@@ -2,6 +2,10 @@ name: "OpenSSL Connector 3.5.0 TAP Remote Extern TLS and 3rd Party Test"
 on:
   workflow_dispatch: {}
 
+  push:
+    paths:
+      - '.github/workflows/openssl_connector_3_5_0_tap_remote_extern_integration_test.yml'
+
   schedule:
     - cron: '0 4 * * 2'   # Tuesday 9:30 AM IST
     - cron: '0 4 * * 5'   # Friday 9:30 AM IST
@@ -313,22 +317,6 @@ jobs:
           cd openssl-1.1.1k
 
           OPENSSL_DIR=~/thirdparty_app/install/openssl-1.1.1k
-
-          ./config --prefix=$OPENSSL_DIR --openssldir=$OPENSSL_DIR shared
-
-          make -j$(nproc)
-          make install
-
-      - name: Install OpenSSL 1.0.2l (fixed layout)
-        run: |
-          cd ~/thirdparty_app
-
-          wget https://www.openssl.org/source/openssl-1.0.2l.tar.gz
-          tar -xf openssl-1.0.2l.tar.gz
-
-          cd openssl-1.0.2l
-
-          OPENSSL_DIR=~/thirdparty_app/install/openssl-1.0.2l
 
           ./config --prefix=$OPENSSL_DIR --openssldir=$OPENSSL_DIR shared
 
