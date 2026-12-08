@@ -107,8 +107,9 @@ def add_path_mapping_arguments(parser):
 
 def validate_path_mapping(parser, args):
     if args.container is None:
-        args.host_root = None
-        args.container_root = None
+        if args.host_root is not None or args.container_root is not None:
+            parser.error("path mapping requires a container")
+        return
     try:
         NginxRunner(container=args.container, host_root=args.host_root, container_root=args.container_root)
     except ValueError as exc:
