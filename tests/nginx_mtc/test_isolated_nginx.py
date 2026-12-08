@@ -15,6 +15,57 @@ import isolated_nginx as harness
 
 
 class HarnessTests(unittest.TestCase):
+    def test_mapping_requires_absolute_paired_roots_and_container(self):
+        for kwargs in [
+            {"container": "test", "host_root": "/host"},
+            {"container": "test", "container_root": "/work"},
+            {"host_root": "/host", "container_root": "/work"},
+            {"container": "test", "host_root": "relative", "container_root": "/work"},
+            {"container": "test", "host_root": "/host", "container_root": "relative"},
+        ]:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                harness.NginxRunner(**kwargs)
+
+    def test_no_mapping_defaults_to_identical_host_and_container_roots(self):
+        with tempfile.TemporaryDirectory() as name:
+            runner = harness.NginxRunner(container="test")
+            self.assertIsNone(runner.host_root)
+            self.assertIsNone(runner.container_root)
+            self.assertEqual(runner.container_path(Path(name) / "lib"), str(Path(name) / "lib"))
+
+    def test_mapping_preserves_paths_outside_root(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name) / "repo"
+            runner = harness.NginxRunner(container="test", host_root=root, container_root="/work")
+            self.assertEqual(runner.container_path(root / "lib"), "/work/lib")
+            self.assertEqual(runner.container_path(Path(name) / "repo-other" / "file"),
+                             str(Path(name) / "repo-other" / "file"))
+
+    def test_container_mount_translates_nginx_paths_and_pid_ownership(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            directory = root / "runtime"
+            runner = harness.NginxRunner(container="test", library_dir=str(root / "lib"),
+                                         provider_config=root / "openssl.cnf",
+                                         host_root=root, container_root=Path("/work"))
+            with patch.object(harness, "command") as command, \
+                 patch.object(harness.subprocess, "Popen"), \
+                 patch.object(harness, "wait_ready", return_value=123), \
+                 patch.object(harness, "stop_process"), \
+                 patch.object(harness, "listener_absent", return_value=True):
+                with harness.isolated_nginx(directory, runner, "fixture.example",
+                                            [(root / "cert.pem", root / "key.pem")]):
+                    config = (directory / "nginx.conf").read_text()
+                    self.assertIn("pid /work/runtime/nginx.pid;", config)
+                    self.assertIn('ssl_certificate "/work/cert.pem";', config)
+                    self.assertIn('ssl_certificate_key "/work/key.pem";', config)
+                    argv = command.call_args.args[0]
+                    self.assertIn("LD_LIBRARY_PATH=/work/lib", argv)
+                    self.assertIn("OPENSSL_CONF=/work/openssl.cnf", argv)
+                    self.assertIn("/work/runtime/nginx.conf", argv)
+                    command.return_value = b"nginx\0-c\0/work/runtime/nginx.conf\0"
+                    self.assertEqual(runner.owned_pid(directory, directory / "nginx.conf", pid=123), 123)
+
     def test_provider_config_is_copied_from_sample(self):
         with tempfile.TemporaryDirectory() as name:
             config = harness.write_provider_config(Path(name))

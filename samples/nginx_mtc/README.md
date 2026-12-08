@@ -42,7 +42,7 @@ libraries, including:
 - `libopenssl_shim.so`: the OpenSSL SSL/TLS compatibility API. The build
   creates `libssl.so` and `libssl.so.3` links to this library.
 - `libnanossl.so`: the NanoSSL TLS implementation.
-- `libcrypto.so`: the patched OpenSSL crypto library and provider integration.
+- `libcrypto.so` and `libcrypto.so.3`: the patched OpenSSL crypto library and provider integration.
 - `libnanocrypto.so`: the native cryptographic implementation.
 - Supporting libraries, including certificate and crypto-interface libraries.
 
@@ -54,25 +54,36 @@ This example builds the connector in the same Podman container where NGINX
 runs. You can build on a host instead, but libraries used in the container
 must be compatible with its architecture and runtime dependencies.
 
-If you already created `mtc-al2023`, start it with `podman start mtc-al2023`;
-it must have the repository mounted at the same absolute path and the packages
-below installed. Otherwise, create it and install the build tools:
+Set the mount paths in the current terminal:
+
+```bash
+HOST_ROOT="$(pwd -P)"
+CONTAINER_ROOT=/mtc
+```
+If `HOST_ROOT` and `CONTAINER_ROOT` are set to the same absolute path, no
+`--host-root` or `--container-root` options are needed. Otherwise, pass both
+options explicitly in every container test command:
+
+```bash
+--host-root "$HOST_ROOT" --container-root "$CONTAINER_ROOT"
+```
+
+If you already created `mtc-al2023`, start it with `podman start mtc-al2023`.
+It must use this mount and have the packages below installed. Container mounts
+cannot be changed after creation; otherwise create a new container:
 
 ```bash
 podman run -d --name mtc-al2023 --network host \
-  -v "$PWD:$PWD:rw" -w "$PWD" \
+  -v "$HOST_ROOT:$CONTAINER_ROOT:rw" -w "$CONTAINER_ROOT" \
   public.ecr.aws/amazonlinux/amazonlinux:2023 sleep infinity
 podman exec mtc-al2023 dnf install -y \
   gcc gcc-c++ make cmake perl patch git python3 openssl-devel \
   zlib-devel pcre2-devel
 ```
 
-The repository and all fixture and runtime paths must be accessible at the
-same absolute paths inside the container. The example mounts the repository
-read-write; if your fixtures are outside it, add a separate read-only mount for
-their directory. `--network host` shares the host network; the test servers
-listen on loopback (`127.0.0.1`). If you choose a different container name,
-use it in all commands below.
+The example mounts the repository read-write. `--network host` shares the host
+network; test servers listen on `127.0.0.1`. Use the selected container name in
+all commands below.
 
 ### Prepare and build
 
@@ -128,7 +139,16 @@ podman exec mtc-al2023 nginx -v
 
 The test scripts start an isolated NGINX process and point it at the connector
 libraries using `LD_LIBRARY_PATH`. They also set a test-specific OpenSSL
-provider configuration. They do not replace the container's system OpenSSL.
+provider configuration.
+
+Optionally, inspect how NGINX resolves its libraries with the connector path:
+
+```bash
+podman exec mtc-al2023 env "LD_LIBRARY_PATH=$CONTAINER_ROOT/lib" ldd /usr/sbin/nginx
+```
+
+Check that `libssl.so.3` and `libcrypto.so.3` resolve under
+`$CONTAINER_ROOT/lib`. This does not inspect a running NGINX process.
 
 ## 3. Build an MTC-capable OpenSSL client
 
@@ -244,6 +264,7 @@ Use the correct path.
 python3 tests/nginx_mtc/local_integration.py \
   --client "$CLIENT" \
   --container mtc-al2023 --library-dir "$PWD/lib" \
+  --host-root "$HOST_ROOT" --container-root "$CONTAINER_ROOT" \
   --fixture-cert "$MTC_CERT" --fixture-key "$MTC_KEY" \
   --ca "$MTC_CA" --hostname "$MTC_HOST" --runtime-dir "$PWD/mtc-runtime" \
   --output "$PWD/mtc-runtime/results.json"
@@ -306,6 +327,7 @@ real local NGINX process and listener are stopped during cleanup.
 ```bash
 python3 tests/nginx_mtc/pidfile_race_integration.py \
   --container mtc-al2023 --library-dir "$PWD/lib" \
+  --host-root "$HOST_ROOT" --container-root "$CONTAINER_ROOT" \
   --certificate "$MTC_CERT" --key "$MTC_KEY" --hostname "$MTC_HOST" \
   --runtime-dir "$PWD/mtc-runtime" --output "$PWD/mtc-runtime/pidfile-results.json"
 ```
@@ -324,6 +346,7 @@ terminal:
 ```bash
 python3 tests/nginx_mtc/local_integration.py --manual \
   --container mtc-al2023 --library-dir "$PWD/lib" \
+  --host-root "$HOST_ROOT" --container-root "$CONTAINER_ROOT" \
   --fixture-cert "$MTC_CERT" --fixture-key "$MTC_KEY" \
   --hostname "$MTC_HOST" --runtime-dir "$PWD/mtc-runtime" --port 2222
 ```
@@ -341,6 +364,7 @@ not both on the same port):
 ```bash
 python3 tests/nginx_mtc/local_integration.py --manual \
   --container mtc-al2023 --library-dir "$PWD/lib" \
+  --host-root "$HOST_ROOT" --container-root "$CONTAINER_ROOT" \
   --fixture-cert "$TRADITIONAL_CERT" \
   --additional-cert "$MTC_CERT" --additional-cert "$LANDMARK_CERT" \
   --fixture-key "$MTC_KEY" --hostname "$MTC_HOST" \
@@ -452,7 +476,8 @@ python3 samples/nginx_mtc/renewal.py \
   --candidate "$RENEWAL_CANDIDATE" --classic-cert "$CLASSIC_CERT" --classic-key "$MTC_KEY" \
   --ca "$MTC_CA" --hostname "$MTC_HOST" --output "$RENEWAL_OUTPUT" \
   --client "$CLIENT" --openssl "$CLIENT" --provider-config "$PROVIDER_CONFIG" \
-  --container mtc-al2023 --library-dir "$PWD/lib"
+  --container mtc-al2023 --library-dir "$PWD/lib" \
+  --host-root "$HOST_ROOT" --container-root "$CONTAINER_ROOT"
 ls -l "$RENEWAL_OUTPUT"
 ```
 
@@ -467,7 +492,9 @@ python3 samples/nginx_mtc/renewal.py \
   --candidate "$RENEWAL_CANDIDATE" --classic-cert "$CLASSIC_CERT" --classic-key "$MTC_KEY" \
   --ca "$MTC_CA" --hostname "$MTC_HOST" --output "$RENEWAL_OUTPUT" \
   --client "$CLIENT" --openssl "$CLIENT" --provider-config "$PROVIDER_CONFIG" \
-  --container mtc-al2023 --library-dir "$PWD/lib" --activate
+  --container mtc-al2023 --library-dir "$PWD/lib" \
+  --host-root "$HOST_ROOT" --container-root "$CONTAINER_ROOT" \
+  --activate
 readlink "$RENEWAL_OUTPUT/current"
 cat "$RENEWAL_OUTPUT/current/verified.json"
 ```
@@ -499,6 +526,7 @@ that a live ACME service will issue a certificate.
 | `--output` | Private renewal state and candidate directory; separate from the integration JSON report. |
 | `--library-dir`, `--provider-config` | Connector libraries and OpenSSL provider configuration. |
 | `--container`, `--nginx`, `--openssl` | Optional local Podman container, NGINX executable and OpenSSL executable. Defaults: no container, `/usr/sbin/nginx`, `openssl`. |
+| `--host-root`, `--container-root` | Optional paired absolute mount roots. Omit both for identical host/container paths. |
 | `--activate` | Publish the verified candidate to the local `current` symlink. |
 | `--keep-failed`, `--keep-dry-run` | Retain up to the specified number of each candidate type; default 5 each. |
 | `--lego`, `--directory`, `--email`, `--webroot` | lego executable, HTTPS ACME directory, contact and HTTP-01 webroot for issuance without `--candidate`. |
@@ -534,9 +562,9 @@ Build and run the connector C tests:
 
 ```bash
 podman exec mtc-al2023 cmake -S tests/nginx_mtc -B mtc-runtime/ctest-build \
-  -DCONNECTOR_LIB_DIR="$PWD/lib" \
-  -DOPENSSL_INCLUDE_DIR="$PWD/thirdparty/openssl-3.5.0/include" \
-  -DPROVIDER_CONFIG="$PROVIDER_CONFIG" \
+  -DCONNECTOR_LIB_DIR="$CONTAINER_ROOT/lib" \
+  -DOPENSSL_INCLUDE_DIR="$CONTAINER_ROOT/thirdparty/openssl-3.5.0/include" \
+  -DPROVIDER_CONFIG="$CONTAINER_ROOT/samples/nginx_mtc/openssl.cnf" \
   -DEXPECT_0RTT=ON
 podman exec mtc-al2023 cmake --build mtc-runtime/ctest-build --parallel 4
 podman exec mtc-al2023 ctest --test-dir mtc-runtime/ctest-build --output-on-failure
@@ -544,6 +572,8 @@ podman exec mtc-al2023 ctest --test-dir mtc-runtime/ctest-build --output-on-fail
 
 `CONNECTOR_LIB_DIR` selects the built connector libraries, `OPENSSL_INCLUDE_DIR`
 their matching OpenSSL headers, and `PROVIDER_CONFIG` the checked-in file above.
+Use a fresh CMake build directory when changing the container mount path because
+CMake caches absolute paths.
 Set `EXPECT_0RTT` to match the build: `ON` for the build in section 1, or `OFF`
 if built without 0-RTT. These tests link the connector, not system libssl:
 
@@ -561,6 +591,7 @@ running each script with `--help`.
 | `local_integration.py` option | Purpose |
 | --- | --- |
 | `--container`, `--library-dir` | Local Podman container and connector library directory. |
+| `--host-root`, `--container-root` | Optional paired mount roots; omit both for identical host/container paths. |
 | `--fixture-cert`, `--fixture-key`, `--hostname` | Server certificate, matching key and DNS hostname. |
 | `--runtime-dir` | Parent directory for private per-run files and logs. |
 | `--client`, `--ca`, `--output` | MTC client, trusted CA and JSON report; required for automated tests. |
@@ -570,6 +601,7 @@ running each script with `--help`.
 
 Manual mode does not accept `--client`, `--ca`, `--output` or `--early-data`;
 `--port` and `--additional-cert` are only for manual mode. For `pidfile_race_integration.py`, all
-options in its example are required: `--certificate` and `--key` identify
-the server files, and `--output` is its JSON report.
+options in its example are required except the paired mount roots when paths
+are identical: `--certificate` and `--key` identify the server files, and
+`--output` is its JSON report.
 

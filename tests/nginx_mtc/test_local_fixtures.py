@@ -172,6 +172,7 @@ class AcceptanceEvidenceTests(unittest.TestCase):
                 "fixture_key": Path("/server.key"), "ca": Path("/mtc-ca.pem"),
                 "hostname": "b.example", "client": Path("/mtc-openssl"),
                 "container": "test", "library_dir": "/lib",
+                "host_root": Path("/host"), "container_root": Path("/work"),
             })()
             acceptance.runtime = Path(name)
             acceptance.provider = Path("/provider.cnf")
@@ -187,6 +188,8 @@ class AcceptanceEvidenceTests(unittest.TestCase):
                 argv = call.args[0]
                 self.assertEqual(argv[argv.index("--openssl") + 1], "/mtc-openssl")
                 self.assertEqual(argv[argv.index("--classic-cert") + 1], "/traditional.pem")
+                self.assertEqual(argv[argv.index("--host-root") + 1], "/host")
+                self.assertEqual(argv[argv.index("--container-root") + 1], "/work")
 
     def test_mtc_success_requires_verification_and_expected_peer_certificate(self):
         with tempfile.TemporaryDirectory() as name:
