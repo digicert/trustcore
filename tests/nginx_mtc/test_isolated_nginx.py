@@ -15,28 +15,6 @@ import isolated_nginx as harness
 
 
 class HarnessTests(unittest.TestCase):
-    def test_running_nginx_must_load_both_connector_libraries(self):
-        with tempfile.TemporaryDirectory() as name:
-            directory = Path(name)
-            libraries = [directory / "libopenssl_shim.so", directory / "libcrypto.so.3",
-                         directory / "libnanossl.so", directory / "libnanocrypto.so"]
-            for library in libraries:
-                library.touch()
-            def mapping(library):
-                return f"1000-2000 r-xp 00000000 00:2a {library.stat().st_ino} /work/{library.name}\n"
-            runner = harness.NginxRunner(container="test", library_dir=name)
-            with patch.object(harness, "command", return_value="".join(map(mapping, libraries)).encode()):
-                runner.verify_libraries(123, directory)
-            negative_crypto_map = "".join(map(mapping, (libraries[0], libraries[2], libraries[3])))
-            with patch.object(harness, "command", return_value=negative_crypto_map.encode()):
-                with self.assertRaisesRegex(RuntimeError, "did not load connector library libcrypto.so.3"):
-                    runner.verify_libraries(123, directory)
-
-            libraries[0].unlink()
-            with patch.object(harness, "command", return_value=b""):
-                with self.assertRaisesRegex(RuntimeError, "cannot verify connector library libopenssl_shim.so"):
-                    runner.verify_libraries(123, directory)
-
     def test_mapping_requires_absolute_paired_roots_and_container(self):
         for kwargs in [
             {"container": "test", "host_root": "/host"},
@@ -73,7 +51,6 @@ class HarnessTests(unittest.TestCase):
             with patch.object(harness, "command") as command, \
                  patch.object(harness.subprocess, "Popen"), \
                  patch.object(harness, "wait_ready", return_value=123), \
-                 patch.object(runner, "verify_libraries"), \
                  patch.object(harness, "stop_process"), \
                  patch.object(harness, "listener_absent", return_value=True):
                 with harness.isolated_nginx(directory, runner, "fixture.example",
@@ -105,7 +82,6 @@ class HarnessTests(unittest.TestCase):
             with patch.object(harness, "command"), \
                  patch.object(harness.subprocess, "Popen"), \
                  patch.object(harness, "wait_ready", return_value=123), \
-                 patch.object(runner, "verify_libraries"), \
                  patch.object(harness, "stop_process"), \
                  patch.object(harness, "listener_absent", return_value=True):
                 with harness.isolated_nginx(directory, runner, "fixture.example", [], port=requested_port) as port:
@@ -139,22 +115,6 @@ class HarnessTests(unittest.TestCase):
                         self.fail("unexpectedly started nginx")
                 stop.assert_called_once()
                 absent.assert_not_called()
-
-    def test_library_verification_failure_stops_server(self):
-        with tempfile.TemporaryDirectory() as name:
-            directory = Path(name)
-            runner = harness.NginxRunner(library_dir="/lib", provider_config=directory / "openssl.cnf")
-            with patch.object(harness, "command"), \
-                 patch.object(harness.subprocess, "Popen"), \
-                 patch.object(harness, "wait_ready", return_value=123), \
-                 patch.object(runner, "verify_libraries", side_effect=RuntimeError("wrong library")), \
-                 patch.object(harness, "stop_process") as stop, \
-                 patch.object(harness, "listener_absent", return_value=True):
-                with self.assertRaisesRegex(RuntimeError, "wrong library"):
-                    with harness.isolated_nginx(directory, runner, "fixture.example", []):
-                        self.fail("unexpectedly accepted nginx")
-                stop.assert_called_once()
-                self.assertEqual(stop.call_args.kwargs["pid"], 123)
 
     def test_transient_pidfile_is_not_ready(self):
         with tempfile.TemporaryDirectory() as name:

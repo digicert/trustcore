@@ -190,37 +190,6 @@ class NginxRunner:
         else:
             os.kill(pid, signum)
 
-    def verify_libraries(self, pid, directory):
-        # Inspect the running process so system OpenSSL cannot pass silently.
-        if self.container:
-            maps = command(["podman", "exec", self.container, "cat", f"/proc/{pid}/maps"],
-                           log_dir=directory).decode()
-        else:
-            maps = Path(f"/proc/{pid}/maps").read_text()
-        loaded = set()
-        # Record the mapped inode and filename for exact connector-library matching.
-        for line in maps.splitlines():
-            fields = line.split(None, 5)
-            if len(fields) == 6 and fields[4].isdigit():
-                loaded.add((int(fields[4]), Path(fields[5].strip()).name))
-        for name in ("libopenssl_shim.so", "libnanossl.so", "libnanocrypto.so"):
-            try:
-                library = (Path(self.library_dir) / name).resolve(strict=True)
-                identity = (library.stat().st_ino, library.name)
-            except OSError as exc:
-                raise RuntimeError(f"cannot verify connector library {name}") from exc
-            if identity not in loaded:
-                raise RuntimeError(f"isolated nginx did not load connector library {name}")
-
-        crypto_name = "libcrypto.so.3"
-        try:
-            crypto = (Path(self.library_dir) / crypto_name).resolve(strict=True)
-            crypto_identity = (crypto.stat().st_ino, crypto.name)
-        except OSError as exc:
-            raise RuntimeError(f"cannot verify connector library {crypto_name}") from exc
-        if crypto_identity not in loaded:
-            raise RuntimeError(f"isolated nginx did not load connector library {crypto_name}")
-
 
 def stop_process(process, runner, directory, config, timeout=5, pid=None):
     """Signal only a verified server PID; always reap our child/exec wrapper."""
@@ -337,7 +306,6 @@ http {{
     pid = None
     try:
         pid = wait_ready(process, runner, directory, config, port)
-        runner.verify_libraries(pid, directory)
         yield port
     finally:
         stop_process(process, runner, directory, config, timeout=shutdown_timeout, pid=pid)

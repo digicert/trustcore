@@ -139,10 +139,16 @@ podman exec mtc-al2023 nginx -v
 
 The test scripts start an isolated NGINX process and point it at the connector
 libraries using `LD_LIBRARY_PATH`. They also set a test-specific OpenSSL
-provider configuration. Before accepting the server, they check its actual
-loaded mappings for the specified connector shim and crypto library; a fallback
-to system OpenSSL fails the run. They do not replace the container's system
-OpenSSL.
+provider configuration.
+
+Optionally, inspect how NGINX resolves its libraries with the connector path:
+
+```bash
+podman exec mtc-al2023 env "LD_LIBRARY_PATH=$CONTAINER_ROOT/lib" ldd /usr/sbin/nginx
+```
+
+Check that `libssl.so.3` and `libcrypto.so.3` resolve under
+`$CONTAINER_ROOT/lib`. This does not inspect a running NGINX process.
 
 ## 3. Build an MTC-capable OpenSSL client
 
