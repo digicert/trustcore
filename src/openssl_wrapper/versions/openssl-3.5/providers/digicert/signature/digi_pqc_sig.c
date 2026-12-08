@@ -49,7 +49,15 @@
 #undef BOOLEAN
 #endif
 
+#ifdef SHA256_CTX
+#undef SHA256_CTX
+#endif
+#ifdef SHA512_CTX
+#undef SHA512_CTX
+#endif
+
 #include "openssl/evp.h"
+#include "openssl/x509.h"
 #include "prov/names.h"
 #include "openssl/core_dispatch.h"
 #include "openssl/core_names.h"
@@ -468,6 +476,26 @@ static int digiprov_pqc_digest_verify_final(void *vctx, const unsigned char *sig
     return digiprov_pqc_verify(vctx, sig, siglen, digest, (size_t)dlen);
 }
 
+static int digiprov_pqc_digest_sign(void *vctx, unsigned char *sig, size_t *siglen,
+                                    size_t sigsize, const unsigned char *tbs, size_t tbslen)
+{
+    DP_PQCSIG_CTX *pCtx = (DP_PQCSIG_CTX *) vctx;
+
+    if (pCtx == NULL)
+        return 0;
+
+    if (ht_none == pCtx->mdCid)
+        return digiprov_pqc_sign(vctx, sig, siglen, sigsize, tbs, tbslen);
+
+    if (sig == NULL)
+        return digiprov_pqc_sign(vctx, sig, siglen, sigsize, tbs, tbslen);
+
+    if (!digiprov_pqc_digest_signverify_update(vctx, tbs, tbslen))
+        return 0;
+
+    return digiprov_pqc_digest_sign_final(vctx, sig, siglen, sigsize);
+}
+
 static int digiprov_pqc_digest_verify(void *vctx, const unsigned char *sig, size_t siglen,
                                       const unsigned char *tbs, size_t tbslen)
 {
@@ -562,6 +590,51 @@ static int digiprov_pqc_sig_get_ctx_params(void *vctx, OSSL_PARAM *params)
     if (ctx == NULL)
         return 0;
 
+    p = OSSL_PARAM_locate(params, OSSL_SIGNATURE_PARAM_ALGORITHM_ID);
+    if (p != NULL)
+    {
+        int nid;
+        int derLen;
+        int result;
+        X509_ALGOR *algorithm;
+        unsigned char *der = NULL;
+
+        /* shared dispatch: SLH-DSA keys have no algorithm identifier here, leave the param unset */
+        if (ctx->pKey != NULL && ctx->mdCid == ht_none)
+        {
+            switch (ctx->pKey->cid)
+            {
+                case cid_PQC_MLDSA_44: nid = NID_ML_DSA_44; break;
+                case cid_PQC_MLDSA_65: nid = NID_ML_DSA_65; break;
+                case cid_PQC_MLDSA_87: nid = NID_ML_DSA_87; break;
+                default: nid = NID_undef; break;
+            }
+
+            if (nid != NID_undef)
+            {
+                algorithm = X509_ALGOR_new();
+                if (algorithm == NULL)
+                    return 0;
+                if (!X509_ALGOR_set0(algorithm, OBJ_nid2obj(nid), V_ASN1_UNDEF, NULL))
+                {
+                    X509_ALGOR_free(algorithm);
+                    return 0;
+                }
+                derLen = i2d_X509_ALGOR(algorithm, &der);
+                X509_ALGOR_free(algorithm);
+                if (derLen <= 0)
+                {
+                    OPENSSL_free(der);
+                    return 0;
+                }
+                result = OSSL_PARAM_set_octet_string(p, der, (size_t) derLen);
+                OPENSSL_free(der);
+                if (!result)
+                    return 0;
+            }
+        }
+    }
+
     p = OSSL_PARAM_locate(params, OSSL_SIGNATURE_PARAM_DIGEST_SIZE);
     if (p != NULL && !OSSL_PARAM_set_size_t(p, ctx->mdsize))
         return 0;
@@ -575,6 +648,7 @@ static int digiprov_pqc_sig_get_ctx_params(void *vctx, OSSL_PARAM *params)
 
 static const OSSL_PARAM known_gettable_ctx_params[] = 
 {
+    OSSL_PARAM_octet_string(OSSL_SIGNATURE_PARAM_ALGORITHM_ID, NULL, 0),
     OSSL_PARAM_size_t(OSSL_SIGNATURE_PARAM_DIGEST_SIZE, NULL),
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, NULL, 0),
     OSSL_PARAM_END
@@ -686,6 +760,7 @@ const OSSL_DISPATCH digiprov_pqc_signature_functions[] =
     { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT,    (void (*)(void))digiprov_pqc_digest_sign_init },
     { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_UPDATE,  (void (*)(void))digiprov_pqc_digest_signverify_update },
     { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_FINAL,   (void (*)(void))digiprov_pqc_digest_sign_final },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN,         (void (*)(void))digiprov_pqc_digest_sign },
     { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT,  (void (*)(void))digiprov_pqc_digest_verify_init },
     { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_UPDATE,(void (*)(void))digiprov_pqc_digest_signverify_update },
     { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_FINAL, (void (*)(void))digiprov_pqc_digest_verify_final },
