@@ -15,9 +15,9 @@ import stat
 import subprocess
 import tempfile
 
-from isolated_nginx import (NginxRunner, command, fingerprint, fingerprint_pem,
+from isolated_nginx import (NginxRunner, add_path_mapping_arguments, command, fingerprint, fingerprint_pem,
                             isolated_nginx, log_diagnostic, require_mtc_certificate,
-                            safe_config_value, valid_hostname)
+                            safe_config_value, valid_hostname, validate_path_mapping)
 
 # lego's own certificate poll defaults to 30s and expired after successful HTTP-01
 # validation in staging (MC-172); the same request issued in ~77s with 300s.
@@ -118,7 +118,8 @@ def issue(args, stage):
 
 
 def candidate_server(args, stage):
-    runner = NginxRunner(args.nginx, args.container, args.library_dir, args.provider_config)
+    runner = NginxRunner(args.nginx, args.container, args.library_dir, args.provider_config,
+                         args.host_root, args.container_root)
     return isolated_nginx(stage, runner, args.hostname,
                           [(stage / "classic.pem", args.classic_key),
                            (stage / "mtc.pem", args.classic_key)], body="mtc-renewal-candidate")
@@ -273,6 +274,7 @@ def main():
     parser.add_argument("--library-dir", required=True)
     parser.add_argument("--provider-config", type=Path, required=True)
     parser.add_argument("--container", help="LOCAL Podman test container only")
+    add_path_mapping_arguments(parser)
     parser.add_argument("--activate", action="store_true", help="update local current pointer only; no reload")
     parser.add_argument("--keep-failed", type=int, default=5, help="retain latest N failed candidates (default 5)")
     parser.add_argument("--keep-dry-run", type=int, default=5, help="retain latest N verified dry-runs (default 5)")
@@ -283,6 +285,7 @@ def main():
     parser.add_argument("--cert-timeout", type=positive_seconds, default=DEFAULT_CERT_TIMEOUT,
                         help="seconds lego polls for the issued certificate (default 300)")
     args = parser.parse_args()
+    validate_path_mapping(parser, args)
     if not valid_hostname(args.hostname) or args.keep_failed < 1 or args.keep_dry_run < 1:
         parser.error("invalid DNS hostname or failed-candidate retention")
     for name in ["candidate", "classic_cert", "classic_key", "ca", "output", "provider_config", "webroot"]:

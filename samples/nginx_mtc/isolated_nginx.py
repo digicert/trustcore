@@ -100,12 +100,52 @@ def write_provider_config(directory):
     return path
 
 
+def add_path_mapping_arguments(parser):
+    parser.add_argument("--host-root", type=Path, help="absolute host mount root")
+    parser.add_argument("--container-root", type=Path, help="absolute path of the same mount in the container")
+
+
+def validate_path_mapping(parser, args):
+    if args.container is None:
+        args.host_root = None
+        args.container_root = None
+    try:
+        NginxRunner(container=args.container, host_root=args.host_root, container_root=args.container_root)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
 @dataclass
 class NginxRunner:
     executable: str = "/usr/sbin/nginx"
     container: str = None
     library_dir: str = ""
     provider_config: Path = None
+    host_root: Path = None
+    container_root: Path = None
+
+    def __post_init__(self):
+        # Mapping is paired: omit both for the existing same-path behavior.
+        if (self.host_root is None) != (self.container_root is None):
+            raise ValueError("host and container roots must be specified together")
+        if self.host_root is not None:
+            if not self.container:
+                raise ValueError("path mapping requires a container")
+            if not Path(self.host_root).is_absolute() or not Path(self.container_root).is_absolute():
+                raise ValueError("host and container roots must be absolute paths")
+            self.host_root = Path(self.host_root).resolve()
+            self.container_root = Path(self.container_root)
+
+    def container_path(self, path):
+        # With no mapping, preserve the original host/container path behavior.
+        if not self.container or self.host_root is None:
+            return str(path)
+        resolved = Path(path).resolve()
+        try:
+            relative = resolved.relative_to(self.host_root)
+        except ValueError:
+            return str(resolved)
+        return str(self.container_root / relative)
 
     def environment(self):
         env = os.environ.copy()
@@ -114,8 +154,8 @@ class NginxRunner:
 
     def argv(self):
         prefix = (["podman", "exec", self.container, "env",
-                   "LD_LIBRARY_PATH=" + self.library_dir,
-                   "OPENSSL_CONF=" + str(self.provider_config)] if self.container else [])
+                   "LD_LIBRARY_PATH=" + self.container_path(self.library_dir),
+                   "OPENSSL_CONF=" + self.container_path(self.provider_config)] if self.container else [])
         return prefix + [self.executable]
 
     def owned_pid(self, directory, config, pid=None):
@@ -140,7 +180,7 @@ class NginxRunner:
                               log_dir=directory)
         else:
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
-        if str(config).encode() not in cmdline.split(b"\0"):
+        if self.container_path(config).encode() not in cmdline.split(b"\0"):
             raise RuntimeError("refusing to signal/accept readiness from an unrelated process")
         return pid
 
@@ -149,6 +189,37 @@ class NginxRunner:
             command(["podman", "exec", self.container, "kill", f"-{signum}", str(pid)], log_dir=directory)
         else:
             os.kill(pid, signum)
+
+    def verify_libraries(self, pid, directory):
+        # Inspect the running process so system OpenSSL cannot pass silently.
+        if self.container:
+            maps = command(["podman", "exec", self.container, "cat", f"/proc/{pid}/maps"],
+                           log_dir=directory).decode()
+        else:
+            maps = Path(f"/proc/{pid}/maps").read_text()
+        loaded = set()
+        # Record the mapped inode and filename for exact connector-library matching.
+        for line in maps.splitlines():
+            fields = line.split(None, 5)
+            if len(fields) == 6 and fields[4].isdigit():
+                loaded.add((int(fields[4]), Path(fields[5].strip()).name))
+        for name in ("libopenssl_shim.so", "libnanossl.so", "libnanocrypto.so"):
+            try:
+                library = (Path(self.library_dir) / name).resolve(strict=True)
+                identity = (library.stat().st_ino, library.name)
+            except OSError as exc:
+                raise RuntimeError(f"cannot verify connector library {name}") from exc
+            if identity not in loaded:
+                raise RuntimeError(f"isolated nginx did not load connector library {name}")
+
+        crypto_name = "libcrypto.so.3"
+        try:
+            crypto = (Path(self.library_dir) / crypto_name).resolve(strict=True)
+            crypto_identity = (crypto.stat().st_ino, crypto.name)
+        except OSError as exc:
+            raise RuntimeError(f"cannot verify connector library {crypto_name}") from exc
+        if crypto_identity not in loaded:
+            raise RuntimeError(f"isolated nginx did not load connector library {crypto_name}")
 
 
 def stop_process(process, runner, directory, config, timeout=5, pid=None):
@@ -214,7 +285,7 @@ def isolated_nginx(directory, runner, hostname, certificates, *, body="mc128-loc
     """One config/readiness/ownership/teardown implementation for tests and renewal.
 
     certificates contains public-cert/private-key PATH pairs. No key is copied.
-    directories must be private and mounted at identical paths for container use.
+    directories must be private and accessible inside the container.
     directives is developer-owned nginx config, not external/user content.
     """
     directory = Path(directory).resolve()
@@ -226,8 +297,8 @@ def isolated_nginx(directory, runner, hostname, certificates, *, body="mc128-loc
         raise ValueError("port must be between 1 and 65535")
     for value in [directory, hostname, runner.library_dir, runner.provider_config, body]:
         safe_config_value(value)
-    certs = "\n".join(f'ssl_certificate "{safe_config_value(cert)}";\n'
-                       f'ssl_certificate_key "{safe_config_value(key)}";' for cert, key in certificates)
+    certs = "\n".join(f'ssl_certificate "{safe_config_value(runner.container_path(cert))}";\n'
+                       f'ssl_certificate_key "{safe_config_value(runner.container_path(key))}";' for cert, key in certificates)
     try:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", port if port is not None else 0))
@@ -235,16 +306,17 @@ def isolated_nginx(directory, runner, hostname, certificates, *, body="mc128-loc
     except OSError as exc:
         raise RuntimeError(f"Cannot bind 127.0.0.1:{port}: {exc.strerror}") from exc
     config = directory / "nginx.conf"
-    config.write_text(f'''pid {directory}/nginx.pid;
-error_log {directory}/error.log info;
+    nginx_directory = safe_config_value(runner.container_path(directory))
+    config.write_text(f'''pid {nginx_directory}/nginx.pid;
+error_log {nginx_directory}/error.log info;
 events {{ worker_connections 64; }}
 http {{
  access_log off;
- client_body_temp_path {directory}/body;
- proxy_temp_path {directory}/proxy;
- fastcgi_temp_path {directory}/fastcgi;
- uwsgi_temp_path {directory}/uwsgi;
- scgi_temp_path {directory}/scgi;
+ client_body_temp_path {nginx_directory}/body;
+ proxy_temp_path {nginx_directory}/proxy;
+ fastcgi_temp_path {nginx_directory}/fastcgi;
+ uwsgi_temp_path {nginx_directory}/uwsgi;
+ scgi_temp_path {nginx_directory}/scgi;
  server {{
   listen 127.0.0.1:{port} ssl;
   server_name {hostname};
@@ -257,7 +329,7 @@ http {{
  }}
 }}
 ''')
-    argv = runner.argv() + ["-p", str(directory), "-c", str(config)]
+    argv = runner.argv() + ["-p", nginx_directory, "-c", runner.container_path(config)]
     command(argv + ["-t", "-e", "stderr"], env=runner.environment(), log_dir=directory)
     with (directory / "process.log").open("w") as log:
         process = subprocess.Popen(argv + ["-g", "daemon off; master_process off;"],
@@ -265,6 +337,7 @@ http {{
     pid = None
     try:
         pid = wait_ready(process, runner, directory, config, port)
+        runner.verify_libraries(pid, directory)
         yield port
     finally:
         stop_process(process, runner, directory, config, timeout=shutdown_timeout, pid=pid)

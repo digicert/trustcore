@@ -16,9 +16,9 @@ import time
 
 SAMPLES = Path(__file__).resolve().parents[2] / "samples/nginx_mtc"
 sys.path.insert(0, str(SAMPLES))
-from isolated_nginx import (NginxRunner, cert_der, command, fingerprint, isolated_nginx,
+from isolated_nginx import (NginxRunner, add_path_mapping_arguments, cert_der, command, fingerprint, isolated_nginx,
                             fingerprint_pem, require_mtc_certificate, safe_config_value,
-                            valid_hostname, write_provider_config)
+                            valid_hostname, validate_path_mapping, write_provider_config)
 
 
 def run(argv, **kwargs):
@@ -116,7 +116,8 @@ class LocalAcceptance:
         self.results = []
         self.provider = write_provider_config(self.runtime)
         self.runner = NginxRunner(container=args.container, library_dir=args.library_dir,
-                                  provider_config=self.provider)
+                                  provider_config=self.provider, host_root=args.host_root,
+                                  container_root=args.container_root)
         self.strict = ["-mtc_cas", str(args.ca), "-verify_hostname", args.hostname,
                        "-verify_return_error", "-showcerts"]
 
@@ -257,6 +258,8 @@ class LocalAcceptance:
                 "--openssl", str(args.client),
                 "--provider-config", str(self.provider), "--container", args.container,
                 "--library-dir", args.library_dir]
+        if args.host_root is not None:
+            base += ["--host-root", str(args.host_root), "--container-root", str(args.container_root)]
         cases = [("renewal-dry-run", self.fixture, False, True),
                  ("renewal-activate", self.fixture, True, True),
                  ("renewal-bad-proof", self.bad_proof, True, False),
@@ -293,7 +296,8 @@ def serve_manual(args):
     os.chmod(args.runtime_dir, 0o700)
     runtime = Path(tempfile.mkdtemp(prefix="manual-", dir=args.runtime_dir)).resolve()
     runner = NginxRunner(container=args.container, library_dir=args.library_dir,
-                        provider_config=write_provider_config(runtime))
+                        provider_config=write_provider_config(runtime), host_root=args.host_root,
+                        container_root=args.container_root)
     pairs = [(cert, args.fixture_key.resolve()) for cert in certificates]
     print("Runtime/log directory:", runtime, flush=True)
     for cert, digest in expected:
@@ -316,6 +320,7 @@ def main():
     parser.add_argument("--port", type=int, help="fixed loopback port for manual mode (default: automatic)")
     parser.add_argument("--client", type=Path)
     parser.add_argument("--container", required=True)
+    add_path_mapping_arguments(parser)
     parser.add_argument("--library-dir", required=True)
     parser.add_argument("--fixture-cert", type=Path, required=True)
     parser.add_argument("--additional-cert", type=Path, action="append", default=[],
@@ -327,6 +332,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--early-data", action="store_true", help="test tickets and early-data advertisement in a 0-RTT build")
     args = parser.parse_args()
+    validate_path_mapping(parser, args)
     if args.manual:
         if any([args.client, args.ca, args.output, args.early_data]):
             parser.error("--manual does not use automated test options")

@@ -14,7 +14,8 @@ import tempfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "samples/nginx_mtc"))
-from isolated_nginx import NginxRunner, isolated_nginx, listener_absent, write_provider_config
+from isolated_nginx import (NginxRunner, add_path_mapping_arguments, isolated_nginx, listener_absent,
+                            validate_path_mapping, write_provider_config)
 
 
 def require(condition, message):
@@ -26,6 +27,7 @@ def require(condition, message):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--container", required=True)
+    add_path_mapping_arguments(parser)
     parser.add_argument("--library-dir", required=True)
     parser.add_argument("--certificate", type=Path, required=True)
     parser.add_argument("--key", type=Path, required=True)
@@ -33,9 +35,11 @@ def main():
     parser.add_argument("--runtime-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    validate_path_mapping(parser, args)
     directory = Path(tempfile.mkdtemp(prefix="pidfile-race-", dir=args.runtime_dir)).resolve()
     runner = NginxRunner(container=args.container, library_dir=args.library_dir,
-                         provider_config=write_provider_config(directory))
+                         provider_config=write_provider_config(directory), host_root=args.host_root,
+                         container_root=args.container_root)
     pidfile = directory / "nginx.pid"
     config = directory / "nginx.conf"
     real_read = Path.read_text
