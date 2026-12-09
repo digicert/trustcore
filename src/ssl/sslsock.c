@@ -17532,10 +17532,24 @@ constructTLSExtKeyShare(SSLSocket *pSSLSock, ubyte **ppPacket, ubyte2 *pLength)
                     goto exit;
                 }
 
+                status = CRYPTO_INTERFACE_QS_getPublicKeyLen(
+                    pSSLSock->ecdheKey.pQsCtx, &qsLength);
+                if (OK != status)
+                {
+                    goto exit;
+                }
+
+                if (((ubyte4) pSSLSock->roleSpecificInfo.server.receivedPubKeyLen < length) ||
+                    (((ubyte4) pSSLSock->roleSpecificInfo.server.receivedPubKeyLen - length) != qsLength))
+                {
+                    status = ERR_SSL_PROTOCOL;
+                    goto exit;
+                }
+
                 status = CRYPTO_INTERFACE_QS_setPublicKey(
                     pSSLSock->ecdheKey.pQsCtx,
                     pSSLSock->roleSpecificInfo.server.receivedPubKey + (HYBRID_IS_PQC_FIRST(namedGroup) ? 0 : length),
-                    pSSLSock->roleSpecificInfo.server.receivedPubKeyLen - length);
+                    qsLength);
                 if (OK != status)
                 {
                     goto exit;
@@ -23471,6 +23485,7 @@ SSLSOCK_computeHandshakeSecret(SSLSocket *pSSLSock)
 #ifdef __ENABLE_DIGICERT_PQC__
     QS_CTX *pKemCtx = NULL;
     ubyte4 eccPubLen = 0;
+    ubyte4 qsPubLen = 0;
     ubyte *pEccSS = NULL;
     ubyte4 eccSSLen = 0;
     ubyte *pCipher = NULL;
@@ -23560,12 +23575,20 @@ SSLSOCK_computeHandshakeSecret(SSLSocket *pSSLSock)
                     pECCKey, &eccPubLen);
                 if (OK != status)
                     goto exit;
+ 
+                status = CRYPTO_INTERFACE_QS_getPublicKeyLen(pKemCtx, &qsPubLen);
+                if (OK != status)
+                    goto exit;
+
+                if ((ubyte4) pSSLSock->roleSpecificInfo.server.receivedPubKeyLen != (qsPubLen + eccPubLen))
+                {
+                    status = ERR_SSL_PROTOCOL;
+                    goto exit;
+                }
 
                 if (HYBRID_IS_PQC_FIRST(pSSLSock->roleSpecificInfo.server.selectedGroup))
                 {
-                    status = CRYPTO_INTERFACE_QS_getPublicKeyLen(pKemCtx, &eccPubOffset);
-                    if (OK != status)
-                       goto exit;
+                    eccPubOffset = qsPubLen;
                 }
                 else
                 {
@@ -23700,6 +23723,16 @@ SSLSOCK_computeHandshakeSecret(SSLSocket *pSSLSock)
                 if (OK != status)
                     goto exit;
 
+                status = CRYPTO_INTERFACE_QS_KEM_getCipherTextLen(pKemCtx, &qsPubLen);
+                if (OK != status)
+                    goto exit;
+
+                if ((ubyte4) pSSLSock->roleSpecificInfo.client.receivedPubKeyLen != qsPubLen)
+                {
+                    status = ERR_SSL_PROTOCOL;
+                    goto exit;
+                }
+
                 status = CRYPTO_INTERFACE_QS_KEM_decapsulate(
                     pKemCtx, pSSLSock->roleSpecificInfo.client.receivedPubKey,
                     pSSLSock->roleSpecificInfo.client.receivedPubKeyLen,
@@ -23724,12 +23757,20 @@ SSLSOCK_computeHandshakeSecret(SSLSocket *pSSLSock)
                 if (OK != status)
                     goto exit;
 
+                /* For KEM the ciphertext is equivalent to the "public key" */
+                status = CRYPTO_INTERFACE_QS_KEM_getCipherTextLen(pKemCtx, &qsPubLen);
+                if (OK != status)
+                    goto exit;
+
+                if ((ubyte4) pSSLSock->roleSpecificInfo.client.receivedPubKeyLen != (qsPubLen + eccPubLen))
+                {
+                    status = ERR_SSL_PROTOCOL;
+                    goto exit;
+                }
+
                 if (HYBRID_IS_PQC_FIRST(pSSLSock->roleSpecificInfo.client.selectedGroup))
                 {
-                    status = CRYPTO_INTERFACE_QS_KEM_getCipherTextLen(pKemCtx, &eccPubOffset);
-                    if (OK != status)
-                        goto exit;
-
+                    eccPubOffset = qsPubLen;
                     pqcPubOffset = 0;
                 }
                 else
