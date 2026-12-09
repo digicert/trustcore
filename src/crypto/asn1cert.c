@@ -1927,7 +1927,8 @@ static MSTATUS ASN1CERT_hybridSign(MOC_ASYM(hwAccelDescr hwAccelCtx)
     ubyte4          totalSigLen = 0;
     ubyte4          qsAlgId = 0;
     ubyte*          pOid = NULL;
-    ubyte*          pDomain = NULL;
+    ubyte           pPreHashedMessage[64];
+    ubyte4          preHashedMessageLen = 0;
     ubyte4          oidLen = 0;
 
     if ((0 == pSignedHead) || (0 == pSignKey) ||
@@ -1944,11 +1945,6 @@ static MSTATUS ASN1CERT_hybridSign(MOC_ASYM(hwAccelDescr hwAccelCtx)
     if (OK != status)
         goto exit;
 
-    /* get a second copy of the OID to be used as the domain when signing */
-    status = DIGI_MALLOC_MEMCPY((void **) &pDomain, oidLen, pOid, oidLen);
-    if (OK != status)
-        goto exit;
-
     /* signature algo */
     status = DER_AddSequence(pSignedHead, &pTemp);
     if (OK != status)
@@ -1958,7 +1954,7 @@ static MSTATUS ASN1CERT_hybridSign(MOC_ASYM(hwAccelDescr hwAccelCtx)
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pSignKey, TRUE, &totalSigLen);
+    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pSignKey, &totalSigLen);
     if (OK != status)
         goto exit;
 
@@ -1982,14 +1978,23 @@ static MSTATUS ASN1CERT_hybridSign(MOC_ASYM(hwAccelDescr hwAccelCtx)
     if (OK != status)
         goto exit;
 
+    status = CRYPTO_INTERFACE_QS_compositePreHashMessage(
+        MOC_ASYM(hwAccelCtx) pSignKey, pData, dataLen,
+        pPreHashedMessage, sizeof(pPreHashedMessage), &preHashedMessageLen);
+    if (OK != status)
+        goto exit;
+
     pSignatureBuffer[0] = 0x00;
-    status = CRYPTO_INTERFACE_QS_compositeSign(MOC_ASYM(hwAccelCtx) pSignKey, TRUE, rngFun, rngFunArg, pDomain, oidLen,
-                                               pData, dataLen, pSignatureBuffer + 1, totalSigLen, &retSigLen);
+    status = CRYPTO_INTERFACE_QS_compositeSign(
+        MOC_ASYM(hwAccelCtx) pSignKey, rngFun, rngFunArg,
+        NULL, 0,
+        pPreHashedMessage, preHashedMessageLen,
+        pSignatureBuffer + 1, totalSigLen, &retSigLen);
     if (OK != status)
         goto exit;
 
     /* Now put the signature into the pSig Item for good */
-    status = DER_SetItemData( pSig, totalSigLen + 1, pSignatureBuffer);
+    status = DER_SetItemData(pSig, retSigLen + 1, pSignatureBuffer);
     if (OK != status)
         goto exit;
 
@@ -2009,6 +2014,8 @@ exit:
         (void) DIGI_MEMSET_FREE(&pSignatureBuffer, totalSigLen + 1);
     }
 
+    (void) DIGI_MEMSET(pPreHashedMessage, 0, sizeof(pPreHashedMessage));
+
     if ( NULL != pRetDEREncoding)
     {
         (void) DIGI_MEMSET_FREE(&pRetDEREncoding, retDEREncodingLen); 
@@ -2017,11 +2024,6 @@ exit:
     if (NULL != pOid)
     {
         (void) DIGI_MEMSET_FREE(&pOid, oidLen);
-    }
-
-    if (NULL != pDomain)
-    {
-        (void) DIGI_MEMSET_FREE(&pDomain, oidLen);   
     }
 
     return status;
@@ -2696,31 +2698,30 @@ static MSTATUS ASN1CERT_getOrStoreHybridPublicKeyInfo(MOC_ASYM(hwAccelDescr hwAc
     if (OK != status)
         goto exit;
 
-    keyBufferLen = clKeyLen + qsKeyLen + 5; /* account for initial 0 byte for BITSTRING and 4 byte length */
+    if (qsKeyLen <= 0 || clKeyLen > 0xFFFFFFFFu - (ubyte4) qsKeyLen - 1)
+    {
+        status = ERR_INVALID_INPUT;
+        goto exit;
+    }
+
+    keyBufferLen = clKeyLen + (ubyte4) qsKeyLen + 1; /* BIT STRING unused-bits byte */
     status = DIGI_MALLOC((void **) &pKeyBuffer, keyBufferLen);
     if (OK != status)
         goto exit;
 
     /* BIT STRING, unused bits byte */
     pKeyBuffer[0] = 0;
-
-    /* Little endian 4 byte length */
-    pKeyBuffer[1] = (ubyte) (qsKeyLen & 0xff);
-    pKeyBuffer[2] = (ubyte) ((qsKeyLen >> 8) & 0xff); 
-    pKeyBuffer[3] = (ubyte) ((qsKeyLen >> 16) & 0xff); 
-    pKeyBuffer[4] = (ubyte) ((qsKeyLen >> 24) & 0xff); 
-
-    status = CRYPTO_INTERFACE_QS_getPublicKey (pKey->pQsCtx, pKeyBuffer + 5, qsKeyLen);
+    status = CRYPTO_INTERFACE_QS_getPublicKey (pKey->pQsCtx, pKeyBuffer + 1, (ubyte4) qsKeyLen);
     if (OK != status)
         goto exit;
 
     if(pKey->clAlg < cid_RSA_2048_PKCS15) /* if ECC */
     {
-        status = CRYPTO_INTERFACE_EC_writePublicKeyToBufferAux (MOC_ECC(hwAccelCtx) pKey->key.pECC, pKeyBuffer + 5 + qsKeyLen, clKeyLen);
+        status = CRYPTO_INTERFACE_EC_writePublicKeyToBufferAux (MOC_ECC(hwAccelCtx) pKey->key.pECC, pKeyBuffer + 1 + qsKeyLen, clKeyLen);
     }
     else
     {
-        status = DIGI_MEMCPY(pKeyBuffer + 5 + qsKeyLen, pRsaDer, clKeyLen);
+        status = DIGI_MEMCPY(pKeyBuffer + 1 + qsKeyLen, pRsaDer, clKeyLen);
     }
     if (OK != status)
         goto exit;
@@ -3277,13 +3278,28 @@ ASN1CERT_generateCertificateEx(MOC_ASYM(hwAccelDescr hwAccelCtx)
         return ERR_NULL_POINTER;
     }
 
+#ifdef __ENABLE_DIGICERT_PQC__
+    if (akt_hybrid == pCertKey->type && NULL != pExtensions && pExtensions->hasKeyUsage)
+    {
+        ubyte2 allowedUsage = (1u << 0) | (1u << 1) | (1u << 5) | (1u << 6);
+        ubyte2 forbiddenUsage = (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7) | (1u << 8);
+
+        if (0 == (pExtensions->keyUsage & allowedUsage) ||
+            0 != (pExtensions->keyUsage & forbiddenUsage))
+        {
+            return ERR_INVALID_INPUT;
+        }
+    }
+#endif
+
     if (!pSignKey)
     {
         pSignKey = pCertKey; /* use cert key for signing */
     }
 
 #ifdef __ENABLE_DIGICERT_PKCS1__
-    if (NULL == pSignKey->pAlgoId || ALG_ID_RSA_SSA_PSS_OID != pSignKey->pAlgoId->oidFlag)
+    if (akt_hybrid == pSignKey->type ||
+        NULL == pSignKey->pAlgoId || ALG_ID_RSA_SSA_PSS_OID != pSignKey->pAlgoId->oidFlag)
 #endif
     {
         switch (pSignKey->type)
@@ -3422,7 +3438,8 @@ ASN1CERT_generateCertificateEx(MOC_ASYM(hwAccelDescr hwAccelCtx)
 
     /* signature */
 #ifdef __ENABLE_DIGICERT_PKCS1__
-    if (NULL != pSignKey->pAlgoId && ALG_ID_RSA_SSA_PSS_OID == pSignKey->pAlgoId->oidFlag)
+    if (akt_hybrid != pSignKey->type &&
+        NULL != pSignKey->pAlgoId && ALG_ID_RSA_SSA_PSS_OID == pSignKey->pAlgoId->oidFlag)
     {   
         status = ALG_ID_serializeAlloc(pSignKey->pAlgoId, &pAlgIdBuff, &algIdBuffLen);
         if (OK != status)

@@ -581,7 +581,7 @@ MOC_EXTERN_DATA_DEF const ubyte batchResponses_oid[] =
 MOC_EXTERN_DATA_DEF const ubyte pure_pqc_sig_OID[] =
 { 8, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03};              /* 2.16.840.1.101.3.4.3.x      for x=17 to 31 */
 MOC_EXTERN_DATA_DEF const ubyte mldsa_composite_OID[] =
-{ 10, 0x60, 0x86, 0x48, 0x01, 0x86, 0xFA, 0x6B, 0x50, 0x08, 0x01};          /* 2.16.840.1.114027.80.8.1.x  for x=60 to 75 */
+{ 7, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06};                              /* 1.3.6.1.5.5.7.6.x  for x=37 to 54 */
 
 MOC_EXTERN_DATA_DEF const ubyte fndsa_512_OID[] =
 { 5, 0x2B, 0xCE, 0x0F, 0x03, 0x06};                                /* 1.3.9999.3.6 */  

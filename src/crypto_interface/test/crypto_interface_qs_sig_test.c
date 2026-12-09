@@ -24,6 +24,13 @@
 #include "../../crypto_interface/crypto_interface_qs_sig.h"
 #include "../../crypto_interface/crypto_interface_ecc.h"
 #include "../../crypto_interface/crypto_interface_qs_composite.h"
+#include "../../crypto/asn1cert.h"
+#include "../../crypto/pubcrypto_data.h"
+#include "../../crypto/ca_mgmt.h"
+#include "../../asn1/parseasn1.h"
+#include "../../asn1/parsecert.h"
+#include "../../common/memfile.h"
+#include "../../common/tree.h"
 
 #include "../../../unit_tests/unittest.h"
 #include "../../../unit_tests/unittest_utils.h"
@@ -40,7 +47,7 @@ static void *gpHwAccelCtx = NULL;
 /*---------------------------------------------------------------------------*/
 
 #ifdef __ENABLE_DIGICERT_PQC_SIG_STREAMING__
-static int signVerifyComposite(int hint, AsymmetricKey *pSignKey, AsymmetricKey *pVerKey, ubyte *pDomain, ubyte4 domainLen, byteBoolean lenPrefixing)
+static int signVerifyComposite(int hint, AsymmetricKey *pSignKey, AsymmetricKey *pVerKey)
 {
     MSTATUS status = OK;
     int retVal = 0;
@@ -48,18 +55,23 @@ static int signVerifyComposite(int hint, AsymmetricKey *pSignKey, AsymmetricKey 
 
     ubyte *pSig = NULL;
     ubyte4 sigLen = 0;
-
     ubyte pData[500];
     ubyte4 dataLen = 500;
-
-    ubyte pTempDomain[4] = {0x01, 0x02, 0x03, 0x04};
+    ubyte pPreHashedMessage[64];
+    ubyte4 preHashedMessageLen = 0;
 
     sbyte4 i = 0;
-    /* set the data to random looking data */
     for (i = 0; i < dataLen; i++)
         pData[i] = (ubyte) (47 * (i + 1 + 2*hint)) & 0xff;
 
-    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(gpHwAccelCtx) pSignKey, lenPrefixing, &sigLen);
+    status = CRYPTO_INTERFACE_QS_compositePreHashMessage(
+        MOC_ASYM(gpHwAccelCtx) pSignKey, pData, dataLen,
+        pPreHashedMessage, sizeof(pPreHashedMessage), &preHashedMessageLen);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+
+    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(gpHwAccelCtx) pSignKey, &sigLen);
     retVal += UNITTEST_STATUS(hint, status);
     if (OK != status)
         goto exit;
@@ -69,8 +81,10 @@ static int signVerifyComposite(int hint, AsymmetricKey *pSignKey, AsymmetricKey 
     if (OK != status)
        goto exit;
     
-    status = CRYPTO_INTERFACE_QS_compositeSign(MOC_ASYM(gpHwAccelCtx) pSignKey, lenPrefixing, RANDOM_rngFun, g_pRandomContext, pDomain, domainLen, pData, dataLen,
-                                               pSig, sigLen, &sigLen);
+    status = CRYPTO_INTERFACE_QS_compositeSign(
+        MOC_ASYM(gpHwAccelCtx) pSignKey, RANDOM_rngFun, g_pRandomContext,
+        NULL, 0,
+        pPreHashedMessage, preHashedMessageLen, pSig, sigLen, &sigLen);
     retVal += UNITTEST_STATUS(hint, status);
     if (OK != status)
        goto exit;
@@ -81,7 +95,9 @@ static int signVerifyComposite(int hint, AsymmetricKey *pSignKey, AsymmetricKey 
         ((edECCKey *) (pVerKey->key.pECC->pEdECCKey))->isPrivate = 0;
     }
 
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(gpHwAccelCtx) pVerKey, lenPrefixing, pDomain, domainLen, pData, dataLen, pSig, sigLen, &vStatus);
+    status = CRYPTO_INTERFACE_QS_compositeVerify(
+        MOC_ASYM(gpHwAccelCtx) pVerKey, NULL, 0, pPreHashedMessage,
+        preHashedMessageLen, pSig, sigLen, &vStatus);
     retVal += UNITTEST_STATUS(hint, status);
     if (OK != status)
        goto exit;
@@ -92,76 +108,37 @@ static int signVerifyComposite(int hint, AsymmetricKey *pSignKey, AsymmetricKey 
         goto exit;
     }
 
-    /* Negative test, change len prefixing */
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(gpHwAccelCtx) pVerKey, !lenPrefixing, pDomain, domainLen, pData, dataLen, pSig, sigLen, &vStatus);
+    pPreHashedMessage[0]++;
+    status = CRYPTO_INTERFACE_QS_compositeVerify(
+        MOC_ASYM(gpHwAccelCtx) pVerKey, NULL, 0, pPreHashedMessage,
+        preHashedMessageLen, pSig, sigLen, &vStatus);
     retVal += UNITTEST_STATUS(hint, status);
-    if (OK != status)
-       goto exit; 
-
-    if (!vStatus)
+    if (OK == status && !vStatus)
     {
         retVal += UNITTEST_STATUS(hint, -1);
         goto exit;
     }
+    pPreHashedMessage[0]--;
 
-    /* Negative test, change the domain */
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(gpHwAccelCtx) pVerKey, lenPrefixing, pDomain ? NULL : pTempDomain, domainLen ? 0 : 4, pData, dataLen, pSig, sigLen, &vStatus);
-    retVal += UNITTEST_STATUS(hint, status);
-    if (OK != status)
-       goto exit; 
-
-    if (!vStatus)
-    {
-        retVal += UNITTEST_STATUS(hint, -1);
-        goto exit;
-    }
-
-    /* Negative test, change pData */
-    pData[0]++;
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(gpHwAccelCtx) pVerKey, lenPrefixing, pDomain, domainLen, pData, dataLen, pSig, sigLen, &vStatus);
-    retVal += UNITTEST_STATUS(hint, status);
-    if (OK != status)
-       goto exit; 
-
-    if (!vStatus)
-    {
-        retVal += UNITTEST_STATUS(hint, -1);
-        goto exit;
-    }
-    pData[0]--;
-
-    /* Negative test, change length byte of pSig */
-    pSig[0]++;
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(gpHwAccelCtx) pVerKey, lenPrefixing, pDomain, domainLen, pData, dataLen, pSig, sigLen, &vStatus);
-    retVal += UNITTEST_STATUS(hint, status);
-    if (OK != status)
-       goto exit; 
-
-    if (!vStatus)
-    {
-        retVal += UNITTEST_STATUS(hint, -1);
-        goto exit;
-    }
-    pSig[0]--;
-
-    /* Negative test, change a qs byte of the sig  */
+    /* Negative test, change a byte of the ML-DSA signature. */
     pSig[5]++;
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(gpHwAccelCtx) pVerKey, lenPrefixing, pDomain, domainLen, pData, dataLen, pSig, sigLen, &vStatus);
+    status = CRYPTO_INTERFACE_QS_compositeVerify(
+        MOC_ASYM(gpHwAccelCtx) pVerKey, NULL, 0, pPreHashedMessage,
+        preHashedMessageLen, pSig, sigLen, &vStatus);
     retVal += UNITTEST_STATUS(hint, status);
-    if (OK != status)
-        goto exit; 
-
-    if (!vStatus)
+    if (OK == status && !vStatus)
     {
         retVal += UNITTEST_STATUS(hint, -1);
         goto exit;
     }
     pSig[5]--;
 
-    /* Negative test, change clasical byte of pSig */
+    /* Negative test, change the final component signature byte. */
     pSig[sigLen - 1]++;
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(gpHwAccelCtx) pVerKey, lenPrefixing, pDomain, domainLen, pData, dataLen, pSig, sigLen, &vStatus);
-    if (OK == status && !vStatus) /* RSA may return error and non-zero vStatus, so check both at same time */
+    status = CRYPTO_INTERFACE_QS_compositeVerify(
+        MOC_ASYM(gpHwAccelCtx) pVerKey, NULL, 0, pPreHashedMessage,
+        preHashedMessageLen, pSig, sigLen, &vStatus);
+    if (OK == status && !vStatus)
     {
         retVal += UNITTEST_STATUS(hint, -1);
         goto exit;
@@ -181,72 +158,205 @@ exit:
         retVal += UNITTEST_STATUS(hint, status);
     }
 
+    (void) DIGI_MEMSET(pPreHashedMessage, 0, sizeof(pPreHashedMessage));
+
     return retVal;
 }
 
 /*---------------------------------------------------------------------------*/
 
-static int hybridSerializationTest(int hint, char *pKeyFile)
+static int hybridSerializationTest(int hint, AsymmetricKey *pKey)
 {
-    MSTATUS status;
-
+    MSTATUS status = OK;
     int retVal = 0;
-    ubyte4 res = 1;
-    AsymmetricKey key1;
-    AsymmetricKey key2;
+    sbyte4 cmpResult = -1;
+    AsymmetricKey key2 = {0};
 
     ubyte *pSerializedKey1 = NULL;
-    ubyte4 serializedKey1Len;
-
-    ubyte *pKeyBlob = NULL;
-    ubyte4 keyBlobLen;
-
-    status = CRYPTO_initAsymmetricKey(&key1);
-    retVal += UNITTEST_STATUS(hint, status);
-    if (OK != status)
-        goto exit;
+    ubyte4 serializedKey1Len = 0;
+    ubyte *pSerializedKey2 = NULL;
+    ubyte4 serializedKey2Len = 0;
 
     status = CRYPTO_initAsymmetricKey(&key2);
     retVal += UNITTEST_STATUS(hint, status);
     if (OK != status)
         goto exit;
 
-    status = DIGICERT_readFile(pKeyFile, &pKeyBlob, &keyBlobLen);
+    status = CRYPTO_serializeAsymKey(
+        MOC_ASYM(gpHwAccelCtx) pKey, privateKeyInfoDer, &pSerializedKey1, &serializedKey1Len);
     retVal += UNITTEST_STATUS(hint, status);
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_deserializeAsymKey(MOC_ASYM(gpHwAccelCtx) pKeyBlob, keyBlobLen, NULL, &key1);
+    status = CRYPTO_deserializeAsymKey(
+        MOC_ASYM(gpHwAccelCtx) pSerializedKey1, serializedKey1Len, NULL, &key2);
     retVal += UNITTEST_STATUS(hint, status);
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_serializeAsymKey(MOC_ASYM(gpHwAccelCtx) &key1, privateKeyInfoDer, &pSerializedKey1, &serializedKey1Len);
+    status = CRYPTO_serializeAsymKey(
+        MOC_ASYM(gpHwAccelCtx) &key2, privateKeyInfoDer, &pSerializedKey2, &serializedKey2Len);
     retVal += UNITTEST_STATUS(hint, status);
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_deserializeAsymKey(MOC_ASYM(gpHwAccelCtx) pSerializedKey1, serializedKey1Len, NULL, &key2);
+    if (serializedKey1Len != serializedKey2Len)
+    {
+        retVal += UNITTEST_STATUS(hint, ERR_CMP);
+        goto exit;
+    }
+
+    status = DIGI_MEMCMP(pSerializedKey1, pSerializedKey2, serializedKey1Len, &cmpResult);
     retVal += UNITTEST_STATUS(hint, status);
     if (OK != status)
         goto exit;
+    if (0 != cmpResult)
+    {
+        retVal += UNITTEST_STATUS(hint, ERR_CMP);
+        goto exit;
+    }
 
-    /* now test rountrips with the key combinations */
-    retVal += signVerifyComposite(hint, &key1, &key1, NULL, 0, FALSE);
-    retVal += signVerifyComposite(hint, &key2, &key1, NULL, 0, FALSE);
-    retVal += signVerifyComposite(hint, &key2, &key2, NULL, 0, FALSE);
-    retVal += signVerifyComposite(hint, &key1, &key2, NULL, 0, FALSE);
+    retVal += signVerifyComposite(hint, pKey, pKey);
+    retVal += signVerifyComposite(hint, &key2, pKey);
 
 exit:
 
-    CRYPTO_uninitAsymmetricKey(&key1, NULL);
     CRYPTO_uninitAsymmetricKey(&key2, NULL);
 
     if (NULL != pSerializedKey1)
         DIGI_FREE((void **) &pSerializedKey1);
 
-    if (NULL != pKeyBlob)
-        DIGI_FREE((void **) &pKeyBlob);
+    if (NULL != pSerializedKey2)
+        DIGI_FREE((void **) &pSerializedKey2);
+
+    return retVal;
+}
+
+static int hybridCertificateTest(int hint, AsymmetricKey *pKey)
+{
+    MSTATUS status = OK;
+    int retVal = 0;
+    AsymmetricKey publicKey = {0};
+    ubyte *pCertificate = NULL;
+    ubyte4 certificateLen = 0;
+    MemFile memFile;
+    CStream cs;
+    ASN1_ITEMPTR pCertRoot = NULL;
+    ASN1_ITEMPTR pCertSequence = NULL;
+    ASN1_ITEMPTR pKeyUsage = NULL;
+    ubyte originalKeyUsage = 0;
+    ubyte oid[MAX_PQC_OID_LEN] = {0};
+    ubyte expectedOid[] = {8, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0};
+    ubyte4 qsAlg = 0;
+    sbyte4 compare = 0;
+
+    static nameAttr name =
+        { commonName_OID, 0, (ubyte *) "composite-test", 14 };
+    static relativeDN rdn = { &name, 1 };
+    static certDistinguishedName subject =
+        { &rdn, 1, (sbyte *) "250101000000Z", (sbyte *) "491231235959Z" };
+    certExtensions extensions = {0};
+
+    status = CRYPTO_initAsymmetricKey(&publicKey);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+
+    status = CRYPTO_INTERFACE_QS_getAlg(pKey->pQsCtx, &qsAlg);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+    status = CRYPTO_getHybridAlgoOID(pKey->clAlg, qsAlg, oid);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+    expectedOid[8] = (60 == hint) ? 37 : ((63 == hint) ? 40 : 51);
+    status = DIGI_MEMCMP(oid, expectedOid, sizeof(expectedOid), &compare);
+    retVal += UNITTEST_STATUS(hint, status);
+    retVal += UNITTEST_INT(hint, compare, 0);
+    if (OK != status || 0 != compare)
+        goto exit;
+
+    extensions.hasKeyUsage = TRUE;
+    extensions.keyUsage = (1u << 0) | (1u << 2);
+    status = ASN1CERT_generateSelfSignedCertificate(
+        MOC_ASYM(gpHwAccelCtx) pKey, &subject, ht_none, &extensions,
+        RANDOM_rngFun, g_pRandomContext, &pCertificate, &certificateLen);
+    if (ERR_INVALID_INPUT != status)
+    {
+        retVal += UNITTEST_STATUS(hint, ERR_INVALID_INPUT);
+        goto exit;
+    }
+
+    extensions.keyUsage = (1u << 0);
+    status = ASN1CERT_generateSelfSignedCertificate(
+        MOC_ASYM(gpHwAccelCtx) pKey, &subject, ht_none, &extensions,
+        RANDOM_rngFun, g_pRandomContext, &pCertificate, &certificateLen);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+
+    status = MF_attach(&memFile, certificateLen, pCertificate);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+
+    CS_AttachMemFile(&cs, &memFile);
+
+    status = ASN1_Parse(cs, &pCertRoot);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+
+    pCertSequence = ASN1_FIRST_CHILD(pCertRoot);
+    if (NULL == pCertSequence)
+    {
+        retVal += UNITTEST_STATUS(hint, ERR_CERT_INVALID_STRUCT);
+        goto exit;
+    }
+
+    status = X509_setKeyFromSubjectPublicKeyInfo(
+        MOC_ASYM(gpHwAccelCtx) pCertSequence, cs, &publicKey);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+
+    status = X509_verifySignature(MOC_ASYM(gpHwAccelCtx) pCertSequence, cs, &publicKey);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+
+    retVal += signVerifyComposite(hint, pKey, &publicKey);
+
+    status = X509_getCertificateKeyUsage(pCertSequence, cs, &pKeyUsage);
+    retVal += UNITTEST_STATUS(hint, status);
+    if (OK != status)
+        goto exit;
+
+    if (NULL == pKeyUsage || 0 == pKeyUsage->length ||
+        pKeyUsage->dataOffset < 0 || (ubyte4) pKeyUsage->dataOffset >= certificateLen)
+    {
+        retVal += UNITTEST_STATUS(hint, ERR_CERT_INVALID_STRUCT);
+        goto exit;
+    }
+
+    originalKeyUsage = pCertificate[pKeyUsage->dataOffset];
+    pCertificate[pKeyUsage->dataOffset] = 0x20; /* keyEncipherment is prohibited for composite keys */
+    status = X509_setKeyFromSubjectPublicKeyInfo(
+        MOC_ASYM(gpHwAccelCtx) pCertSequence, cs, &publicKey);
+    pCertificate[pKeyUsage->dataOffset] = originalKeyUsage;
+    if (ERR_CERT_INVALID_CERT_POLICY != status)
+    {
+        retVal += UNITTEST_STATUS(hint, ERR_CERT_INVALID_CERT_POLICY);
+        goto exit;
+    }
+
+exit:
+    if (NULL != pCertRoot)
+        TREE_DeleteTreeItem((TreeItem *) pCertRoot);
+    if (NULL != pCertificate)
+        DIGI_FREE((void **) &pCertificate);
+    CRYPTO_uninitAsymmetricKey(&publicKey, NULL);
 
     return retVal;
 }
@@ -805,7 +915,7 @@ exit:
     return retVal;
 }
 
-static int testCompositeSig(ubyte4 compositeAlgByte, ubyte4 qsAlg, ubyte4 clAlg, ubyte *pDomain, ubyte4 domainLen, byteBoolean lenPrefixing)
+static int testCompositeSig(ubyte4 compositeAlgByte, ubyte4 qsAlg, ubyte4 clAlg)
 {
     MSTATUS status = OK;
     int retVal = 0;
@@ -857,7 +967,10 @@ static int testCompositeSig(ubyte4 compositeAlgByte, ubyte4 qsAlg, ubyte4 clAlg,
     key.clAlg = clAlg;
     key.pQsCtx = pCtx; pCtx = NULL;
  
-    retVal += signVerifyComposite(hint, &key, &key, pDomain, domainLen, lenPrefixing);
+    retVal += hybridSerializationTest(hint, &key);
+
+    if (compositeAlgByte == 60 || compositeAlgByte == 63 || compositeAlgByte == 74)
+        retVal += hybridCertificateTest(hint, &key);
 
 exit:
 
@@ -885,7 +998,6 @@ int crypto_interface_qs_sig_test_init()
     MSTATUS status;
     int i;
     ubyte pLongCtx[255] = {0xff, 0xfe, 0xfd, 0xfc, /* rest 0x00 ok */ };
-    ubyte domain[4] = {0xaa, 0xbb, 0xcc, 0xdd};
 
     InitMocanaSetupInfo setupInfo = {0};
     /**********************************************************
@@ -982,51 +1094,26 @@ int crypto_interface_qs_sig_test_init()
     /* once we checkout oqs with mldsa we can remove this ifndef */
 #ifndef __ENABLE_DIGICERT_SIG_OQS_DILITHIUM__
 #ifdef __ENABLE_DIGICERT_PQC_SIG_STREAMING__
-    retVal += testCompositeSig(60, cid_PQC_MLDSA_44, cid_RSA_2048_PSS, NULL, 0, FALSE);
-    retVal += testCompositeSig(60, cid_PQC_MLDSA_44, cid_RSA_2048_PSS, NULL, 0, TRUE);
-    retVal += testCompositeSig(60, cid_PQC_MLDSA_44, cid_RSA_2048_PSS, domain, 4, FALSE);
-    retVal += testCompositeSig(60, cid_PQC_MLDSA_44, cid_RSA_2048_PSS, domain, 4, TRUE);
-
-    retVal += testCompositeSig(61, cid_PQC_MLDSA_44, cid_RSA_2048_PKCS15, NULL, 0, FALSE);
-    retVal += testCompositeSig(62, cid_PQC_MLDSA_44, cid_EC_Ed25519, NULL, 0, FALSE);
-
-    retVal += testCompositeSig(63, cid_PQC_MLDSA_44, cid_EC_P256, NULL, 0, FALSE);
-    retVal += testCompositeSig(63, cid_PQC_MLDSA_44, cid_EC_P256, NULL, 0, TRUE);
-    retVal += testCompositeSig(63, cid_PQC_MLDSA_44, cid_EC_P256, domain, 4, FALSE);
-    retVal += testCompositeSig(63, cid_PQC_MLDSA_44, cid_EC_P256, domain, 4, TRUE);
+    retVal += testCompositeSig(60, cid_PQC_MLDSA_44, cid_RSA_2048_PSS);
+    retVal += testCompositeSig(61, cid_PQC_MLDSA_44, cid_RSA_2048_PKCS15);
+    retVal += testCompositeSig(62, cid_PQC_MLDSA_44, cid_EC_Ed25519);
+    retVal += testCompositeSig(63, cid_PQC_MLDSA_44, cid_EC_P256);
 
 #ifndef __ENABLE_DIGICERT_UNITTEST_CI_QUICKTEST__
-    retVal += testCompositeSig(64, cid_PQC_MLDSA_65, cid_RSA_3072_PSS, NULL, 0, FALSE);
-    retVal += testCompositeSig(65, cid_PQC_MLDSA_65, cid_RSA_3072_PKCS15, NULL, 0, FALSE);
-    retVal += testCompositeSig(66, cid_PQC_MLDSA_65, cid_RSA_4096_PSS, NULL, 0, FALSE);
-    retVal += testCompositeSig(67, cid_PQC_MLDSA_65, cid_RSA_4096_PKCS15, NULL, 0, FALSE);
+    retVal += testCompositeSig(64, cid_PQC_MLDSA_65, cid_RSA_3072_PSS);
+    retVal += testCompositeSig(65, cid_PQC_MLDSA_65, cid_RSA_3072_PKCS15);
+    retVal += testCompositeSig(66, cid_PQC_MLDSA_65, cid_RSA_4096_PSS);
+    retVal += testCompositeSig(67, cid_PQC_MLDSA_65, cid_RSA_4096_PKCS15);
 #endif
-    retVal += testCompositeSig(68, cid_PQC_MLDSA_65, cid_EC_P256, NULL, 0, FALSE);
-    retVal += testCompositeSig(69, cid_PQC_MLDSA_65, cid_EC_P384, NULL, 0, FALSE);
-    retVal += testCompositeSig(71, cid_PQC_MLDSA_65, cid_EC_Ed25519, NULL, 0, FALSE);
-    retVal += testCompositeSig(72, cid_PQC_MLDSA_87, cid_EC_P384, NULL, 0, FALSE);
+    retVal += testCompositeSig(68, cid_PQC_MLDSA_65, cid_EC_P256);
+    retVal += testCompositeSig(69, cid_PQC_MLDSA_65, cid_EC_P384);
+    retVal += testCompositeSig(71, cid_PQC_MLDSA_65, cid_EC_Ed25519);
+    retVal += testCompositeSig(72, cid_PQC_MLDSA_87, cid_EC_P384);
 
-    retVal += testCompositeSig(74, cid_PQC_MLDSA_87, cid_EC_Ed448, NULL, 0, TRUE);
-    retVal += testCompositeSig(74, cid_PQC_MLDSA_87, cid_EC_Ed448, NULL, 0, FALSE);
-    retVal += testCompositeSig(74, cid_PQC_MLDSA_87, cid_EC_Ed448, domain, 4, TRUE);
-    retVal += testCompositeSig(74, cid_PQC_MLDSA_87, cid_EC_Ed448, domain, 4, FALSE);
+    retVal += testCompositeSig(74, cid_PQC_MLDSA_87, cid_EC_Ed448);
 #ifndef __ENABLE_DIGICERT_UNITTEST_CI_QUICKTEST__
-    retVal += testCompositeSig(75, cid_PQC_MLDSA_87, cid_RSA_4096_PSS, NULL, 0, FALSE);
+    retVal += testCompositeSig(75, cid_PQC_MLDSA_87, cid_RSA_4096_PSS);
 #endif
-    retVal += hybridSerializationTest(60, "mldsa44_rsa2048_pss.der");
-    retVal += hybridSerializationTest(61, "mldsa44_rsa2048_pkcs15.der");
-    retVal += hybridSerializationTest(62, "mldsa44_ed25519.der");
-    retVal += hybridSerializationTest(63, "mldsa44_p256.der");
-    retVal += hybridSerializationTest(64, "mldsa65_rsa3072_pss.der");
-    retVal += hybridSerializationTest(65, "mldsa65_rsa3072_pkcs15.der");
-    retVal += hybridSerializationTest(66, "mldsa65_rsa4096_pss.der");
-    retVal += hybridSerializationTest(67, "mldsa65_rsa4096_pkcs15.der");
-    retVal += hybridSerializationTest(68, "mldsa65_p256.der");
-    retVal += hybridSerializationTest(69, "mldsa65_p384.der");
-    retVal += hybridSerializationTest(71, "mldsa65_ed25519.der");
-    retVal += hybridSerializationTest(72, "mldsa87_p384.der");
-    retVal += hybridSerializationTest(74, "mldsa87_ed448.der");
-    retVal += hybridSerializationTest(75, "mldsa87_rsa4096_pss.der");
 #endif
  /* retVal += hybridPubKeySerializationTest(255, "mldsa65_256.der"); */
 #endif

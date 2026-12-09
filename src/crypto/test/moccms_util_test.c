@@ -37,6 +37,7 @@
 #include "../../crypto/moccms.h"
 #include "../../crypto/moccms_util.h"
 #include "../../crypto/mocasym.h"
+#include "../../crypto/sha3.h"
 
 #include "../../harness/harness.h"
 
@@ -1126,5 +1127,33 @@ int moccms_util_test_isRootCertificateFail()
 
 exit:
     DIGI_FREE ((void**)&pRoot);
+    return retval;
+}
+
+/*----------------------------------------------------------------------*/
+
+int moccms_util_test_getSignerAlgorithmHashTypeShake256()
+{
+    MSTATUS status;
+    int retval = 0;
+    ubyte4 hashAlg = 0;
+
+    status = DIGI_CMS_U_getSignerAlgorithmHashType(shake256_OID + 1,
+                                                  shake256_OID[0],
+                                                  &hashAlg);
+    retval += UNITTEST_STATUS(0, status);
+    retval += UNITTEST_INT(1, hashAlg, ht_shake256);
+
+#ifdef __ENABLE_DIGICERT_SHA3__
+    {
+        const BulkHashAlgo *pHashAlgo = NULL;
+
+        status = CRYPTO_getRSAHashAlgo(ht_shake256, &pHashAlgo);
+        retval += UNITTEST_STATUS(2, status);
+        if (OK == status)
+            retval += UNITTEST_INT(3, pHashAlgo->digestSize, SHAKE256_RESULT_SIZE);
+    }
+#endif
+
     return retval;
 }

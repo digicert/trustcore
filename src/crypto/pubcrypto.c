@@ -2007,18 +2007,21 @@ extern MSTATUS CRYPTO_setHybridParameters(
     if (NULL == pKey || NULL == pPubKey)
         goto exit;
         
-    /* qsPubLen is first 4 bytes */
-    qsPubLen = ((ubyte4) pPubKey[0]) | (((ubyte4)pPubKey[1]) << 8) | 
-               (((ubyte4)pPubKey[2]) << 16) | (((ubyte4)pPubKey[3]) << 24);
-
     status = CRYPTO_INTERFACE_QS_newCtx(MOC_HASH(hwAccelCtx) &pQsCtx, qsAlgId);
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_INTERFACE_QS_setPublicKey(pQsCtx, pPubKey + 4, qsPubLen);
+    status = CRYPTO_INTERFACE_QS_getPublicKeyLen(pQsCtx, &qsPubLen);
     if (OK != status)
         goto exit;
 
+    status = ERR_INVALID_INPUT;
+    if (pubKeyLen <= qsPubLen)
+        goto exit;
+
+    status = CRYPTO_INTERFACE_QS_setPublicKey(pQsCtx, pPubKey, qsPubLen);
+    if (OK != status)
+        goto exit;
     /* uninit any existing key, need to now so RSA key can be deserialized if needbe */
     status = CRYPTO_uninitAsymmetricKey(pKey, NULL);
     if (OK != status)
@@ -2030,7 +2033,7 @@ extern MSTATUS CRYPTO_setHybridParameters(
         if (OK != status)
           goto exit;
 
-        status = CRYPTO_INTERFACE_EC_setKeyParametersAux(MOC_ECC(hwAccelCtx) pEccKey, pPubKey + 4 + qsPubLen, pubKeyLen - 4 - qsPubLen, 
+        status = CRYPTO_INTERFACE_EC_setKeyParametersAux(MOC_ECC(hwAccelCtx) pEccKey, pPubKey + qsPubLen, pubKeyLen - qsPubLen,
                                                          NULL, 0);
         if (OK != status)
             goto exit;
@@ -2039,7 +2042,7 @@ extern MSTATUS CRYPTO_setHybridParameters(
     }
     else /* RSA */
     {
-        status = DeserializeRsaKey(MOC_ASYM(hwAccelCtx) pPubKey + 4 + qsPubLen, pubKeyLen - 4 - qsPubLen, pKey, NULL);
+        status = DeserializeRsaKey(MOC_ASYM(hwAccelCtx) pPubKey + qsPubLen, pubKeyLen - qsPubLen, pKey, NULL);
         if (OK != status)
             goto exit;
     }

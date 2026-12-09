@@ -370,7 +370,7 @@ exit:
 
 #ifdef __ENABLE_DIGICERT_PQC__
 
-/* gets the last byte of the domain string */
+/* Gets the final OID arc for an RFC 10073 composite algorithm. */
 static sbyte4 CRYPTO_getCompositeOidByte(ubyte4 clAlg, ubyte4 qsAlg)
 {
     sbyte4 retVal = -1;
@@ -382,16 +382,16 @@ static sbyte4 CRYPTO_getCompositeOidByte(ubyte4 clAlg, ubyte4 qsAlg)
             switch(clAlg)
             {
                 case cid_RSA_2048_PSS:
-                    retVal = 60;
+                    retVal = 37;
                     break;
                 case cid_RSA_2048_PKCS15:
-                    retVal = 61;
+                    retVal = 38;
                     break;
                 case cid_EC_Ed25519:
-                    retVal = 62;
+                    retVal = 39;
                     break;
                 case cid_EC_P256:
-                    retVal = 63;
+                    retVal = 40;
                     break;                 
                 default:
                     goto exit;
@@ -403,25 +403,25 @@ static sbyte4 CRYPTO_getCompositeOidByte(ubyte4 clAlg, ubyte4 qsAlg)
             switch(clAlg)
             {
                 case cid_RSA_3072_PSS:
-                    retVal = 64;
+                    retVal = 41;
                     break;
                 case cid_RSA_3072_PKCS15:
-                    retVal = 65;
+                    retVal = 42;
                     break;
                 case cid_RSA_4096_PSS:
-                    retVal = 66;
+                    retVal = 43;
                     break;
                 case cid_RSA_4096_PKCS15:
-                    retVal = 67;
+                    retVal = 44;
                     break;
                 case cid_EC_P256:
-                    retVal = 68;
+                    retVal = 45;
                     break;
                 case cid_EC_P384:
-                    retVal = 69;
+                    retVal = 46;
                     break;
                 case cid_EC_Ed25519:
-                    retVal = 71;
+                    retVal = 48;
                     break;                  
                 default:
                     goto exit;
@@ -433,13 +433,19 @@ static sbyte4 CRYPTO_getCompositeOidByte(ubyte4 clAlg, ubyte4 qsAlg)
             switch(clAlg)
             {
                 case cid_EC_P384:
-                    retVal = 72;
+                    retVal = 49;
                     break;
                 case cid_EC_Ed448:
-                    retVal = 74;
+                    retVal = 51;
+                    break;
+                case cid_RSA_3072_PSS:
+                    retVal = 52;
                     break;
                 case cid_RSA_4096_PSS:
-                    retVal = 75;
+                    retVal = 53;
+                    break;
+                case cid_EC_P521:
+                    retVal = 54;
                     break;               
                 default:
                     goto exit;
@@ -463,78 +469,88 @@ MOC_EXTERN MSTATUS CRYPTO_getCompositeAlgs(ubyte oidByte, ubyte4 *pClAlg, ubyte4
     ubyte4 clAlg;
     ubyte4 qsAlg;
 
-    /* last byte as per Section 7.1 of draft */
+    /* Final OID arc as specified in RFC 10073 Section 6. */
     switch (oidByte)
     {
-        case 60:
+        case 37:
             clAlg = cid_RSA_2048_PSS;
             qsAlg = cid_PQC_MLDSA_44;
             break;
 
-        case 61:
+        case 38:
             clAlg = cid_RSA_2048_PKCS15;
             qsAlg = cid_PQC_MLDSA_44;
             break;
 
-        case 62:
+        case 39:
             clAlg = cid_EC_Ed25519;
             qsAlg = cid_PQC_MLDSA_44;
             break;
 
-        case 63:
+        case 40:
             clAlg = cid_EC_P256;
             qsAlg = cid_PQC_MLDSA_44;
             break;
 
-        case 64:
+        case 41:
             clAlg = cid_RSA_3072_PSS;
             qsAlg = cid_PQC_MLDSA_65;
             break;
 
-        case 65:
+        case 42:
             clAlg = cid_RSA_3072_PKCS15;
             qsAlg = cid_PQC_MLDSA_65;
             break;
         
-        case 66:
+        case 43:
             clAlg = cid_RSA_4096_PSS;
             qsAlg = cid_PQC_MLDSA_65;
             break;
 
-        case 67:
+        case 44:
             clAlg = cid_RSA_4096_PKCS15;
             qsAlg = cid_PQC_MLDSA_65;
             break;
 
-        case 68:
+        case 45:
             clAlg = cid_EC_P256;
             qsAlg = cid_PQC_MLDSA_65;
             break;
 
-        case 69:
+        case 46:
             clAlg = cid_EC_P384;
             qsAlg = cid_PQC_MLDSA_65;
             break;
 
-        /* case 70: brainpool, not supported */
-        case 71:
+        /* case 47: brainpool, not supported */
+        case 48:
             clAlg = cid_EC_Ed25519;
             qsAlg = cid_PQC_MLDSA_65;
             break;
 
-        case 72:
+        case 49:
             clAlg = cid_EC_P384;
             qsAlg = cid_PQC_MLDSA_87;
             break;
 
-        /* case 73: brainpool, not supported */
-        case 74:
+        /* case 50: brainpool, not supported */
+        case 51:
             clAlg = cid_EC_Ed448;
             qsAlg = cid_PQC_MLDSA_87;
             break;
 
-        case 75:
+        case 52:
+            clAlg = cid_RSA_3072_PSS;
+            qsAlg = cid_PQC_MLDSA_87;
+            break;
+
+        case 53:
             clAlg = cid_RSA_4096_PSS;
+            qsAlg = cid_PQC_MLDSA_87;
+            break;
+
+        case 54:
+            clAlg = cid_EC_P521;
             qsAlg = cid_PQC_MLDSA_87;
             break;
 

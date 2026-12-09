@@ -125,8 +125,8 @@ MOC_EXTERN MSTATUS SSH_HYBRID_calcHybridSignatureLength(MOC_ASYM(hwAccelDescr hw
  * @param pKey              Input: hybrid AsymmetricKey.
  * @param isCertificate     Nonzero for certificate, zero for key.
  * @param isServer          Nonzero for server, zero for client.
- * @param pHash             Input hash to sign.
- * @param hashLen           Length of the hash.
+ * @param pHash             Input message to pre-hash and sign.
+ * @param hashLen           Length of the input message.
  * @param ppSignature       Output: pointer to allocated signature blob.
  * @param pSignatureLength  Output: length of the signature blob.
  * 
@@ -144,8 +144,8 @@ MOC_EXTERN MSTATUS SSH_HYBRID_buildHybridSignature(MOC_ASYM(hwAccelDescr hwAccel
  *
  * @param pPublicKey        Input: hybrid public key.
  * @param isServer          Nonzero for server, zero for client.
- * @param hash              Input hash to verify.
- * @param hashLen           Length of the hash.
+ * @param hash              Input message to pre-hash and verify.
+ * @param hashLen           Length of the input message.
  * @param pSignature        Input: SSH signature blob.
  * @param pIsGoodSignature  Output: set to 1 if signature is valid, 0 otherwise.
  * @param ppVlongQueue      Output: pointer to vlong queue.
@@ -158,4 +158,3 @@ MOC_EXTERN MSTATUS SSH_HYBRID_buildHybridSignature(MOC_ASYM(hwAccelDescr hwAccel
 MOC_EXTERN MSTATUS SSH_HYBRID_verifyHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey *pPublicKey, intBoolean isServer, const ubyte* hash, ubyte4 hashLen, sshStringBuffer* pSignature, intBoolean *pIsGoodSignature, vlong **ppVlongQueue);
 
 #endif /* __SSH_HYBRID_HEADER__ */
-

@@ -37,6 +37,8 @@
 #include "../crypto/pubcrypto_data.h"
 #include "../crypto/keyblob.h"
 #include "../crypto/mocasymkeys/mocsw/commonrsa.h"
+#include "../crypto/mocasymkeys/mocsw/commonecc.h"
+#include "../crypto/pkcs_key.h"
 
 #include "../asn1/oiddefs.h"
 #include "../asn1/parseasn1.h"
@@ -44,50 +46,74 @@
 
 #include "../crypto_interface/crypto_interface_ecc.h"
 #include "../crypto_interface/crypto_interface_qs.h"
+#include "../crypto/ecc_edwards_keys.h"
 
+/*
+ * DER-encode a hybrid private key using the RFC-aligned PKCS#8 representation.
+ *
+ * High-level flow:
+ *  1) Validate inputs and inspect the hybrid key components.
+ *  2) Serialize the traditional key material (ECC/RSA) and related public data.
+ *  3) Obtain PQ/seed bytes and construct composite private-key payload.
+ *  4) Build AlgorithmIdentifier (composite OID) and wrap into PrivateKeyInfo.
+ *  5) Return allocated DER buffer to caller; cleanup is centralized at exit.
+ *
+ * Ownership/contract:
+ *  - On success, *ppEncoding receives an allocated DER buffer and *pEncodingLen
+ *    receives its length.
+ *  - On failure, outputs are left untouched/cleared by normal error handling.
+ *  - Temporary sensitive buffers are wiped and freed before return.
+ */
 static MSTATUS DerEncodeHybridPrivateKeyAlloc(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey *pKey, ubyte **ppEncoding, ubyte4 *pEncodingLen)
 {
     MSTATUS status = ERR_NULL_POINTER;
-    ubyte version = 1; /* version 1 is with public key bitstring */
-    ubyte *pPubVal = NULL;
-    ubyte *pPriVal = NULL;
-    ubyte *pDer = NULL;
-    ubyte4 derLen = 0;
-    
-    MEccKeyTemplate keyTemplate = {0};
-    byteBoolean isFreeECCtemplate = FALSE;
-    
-    ubyte *pQSBuffer = NULL;
-    ubyte *pQSPtr = NULL;
-    ubyte4 qsBufLen = 0;
-    ubyte4 qsPrivLen = 0;
-    ubyte4 qsPubLen = 0;
-    ubyte4 totalPrivLen = 0;
-    ubyte4 totalPubLen = 0;
+    ubyte version = 0;
+    ubyte *pSeed = NULL;
+    ubyte4 seedLen = 0;
+    ubyte *pTradKey = NULL;
+    ubyte4 tradKeyLen = 0;
+    ubyte *pTradPub = NULL;
+    ubyte *pRsaKeyInfo = NULL;
+    ubyte4 rsaKeyInfoLen = 0;
+    ubyte *pKeyData = NULL;
+    ubyte4 keyDataLen = 0;
+    ubyte *pAlgId = NULL;
+    ubyte4 algIdLen = 0;
+    ubyte *pCompositeKey = NULL;
+    ubyte4 compositeKeyLen = 0;
     ubyte *pOid = NULL;
     ubyte4 oidLen = 0;
+    ubyte *pDer = NULL;
+    ubyte4 derLen = 0;
     ubyte4 qsAlgId = 0;
-    ubyte *pRsaSer = NULL;
-    ubyte4 rsaSerLen = 0;
-    ubyte *pRsaPubSer = NULL;
-    ubyte4 rsaPubSerLen = 0;
-
+    ubyte4 curveId = 0;
+    ubyte curveOid[MOP_MAX_ECC_CURVE_OID_LEN];
+    ubyte4 curveOidLen = 0;
+    intBoolean isPrivate = FALSE;
+    MEccKeyTemplate keyTemplate = {0};
+    MAsn1Element *pEcArray = NULL;
     MAsn1Element *pArray = NULL;
 
-    MAsn1TypeAndCount pTemplate[6] =
+    MAsn1TypeAndCount ecTemplate[4] =
     {
-        { MASN1_TYPE_SEQUENCE, 4 },
+        { MASN1_TYPE_SEQUENCE, 3 },
+        { MASN1_TYPE_INTEGER, 0 },
+        { MASN1_TYPE_OCTET_STRING, 0 },
+        { MASN1_TYPE_OID | MASN1_EXPLICIT | 0, 0 }
+    };
+
+    MAsn1TypeAndCount pTemplate[5] =
+    {
+        { MASN1_TYPE_SEQUENCE, 3 },
         { MASN1_TYPE_INTEGER, 0 },
         { MASN1_TYPE_SEQUENCE, 1 },
         { MASN1_TYPE_OID, 0 },
-        { MASN1_TYPE_OCTET_STRING, 0 },
-        { MASN1_TYPE_BIT_STRING | MASN1_EXPLICIT | 1, 0 }
+        { MASN1_TYPE_OCTET_STRING, 0 }
     };
-    
-    if (NULL == ppEncoding || NULL == pEncodingLen) /* other input params already checked */
+
+    if (NULL == pKey || NULL == ppEncoding || NULL == pEncodingLen)
         goto exit;
-        
-    /* get the oid for the hybrid alg in question first */
+
     status = CRYPTO_INTERFACE_QS_getAlg(pKey->pQsCtx, &qsAlgId);
     if (OK != status)
         goto exit;
@@ -96,193 +122,181 @@ static MSTATUS DerEncodeHybridPrivateKeyAlloc(MOC_ASYM(hwAccelDescr hwAccelCtx) 
     if (OK != status)
         goto exit;
 
-    /* get the QS parameters, serialize the secret key so we have access to both the private (secret) and public keys */
-    status = CRYPTO_INTERFACE_QS_serializeKeyAlloc(pKey->pQsCtx, MOC_ASYM_KEY_TYPE_PRIVATE, &pQSBuffer, &qsBufLen);
-	if (OK != status)
-		goto exit;
-
-    /* we check the validity of the qsBuffer as we go */
-    status = ERR_INTERNAL_ERROR;
-    if (qsBufLen < 8)
-        goto exit;
-    
-    /* public key is first! */
-    pQSPtr = pQSBuffer;
-    
-    qsPubLen = (pQSPtr[0] << 24) | (pQSPtr[1] << 16) | (pQSPtr[2] << 8) | pQSPtr[3];
-    pQSPtr += 4;
-    
-    if (qsBufLen < 8 + qsPubLen)
-        goto exit;
-
-    pQSPtr += qsPubLen;
-
-    qsPrivLen = (pQSPtr[0] << 24) | (pQSPtr[1] << 16) | (pQSPtr[2] << 8) | pQSPtr[3];
-    pQSPtr += 4;
-    
-    if (8 + qsPubLen + qsPrivLen > qsBufLen)
-        goto exit;
-
-    if (pKey->clAlg < cid_RSA_2048_PKCS15) /* ECC */
-    {
-        /* get the ECC parameters next */
-        status = CRYPTO_INTERFACE_EC_getKeyParametersAllocAux(MOC_ECC(hwAccelCtx) pKey->key.pECC, &keyTemplate, MOC_GET_PRIVATE_KEY_DATA);
-        if (OK != status)
-            goto exit;
-
-        totalPrivLen = 4 + qsPrivLen + keyTemplate.privateKeyLen; /* 4 byte length prefix */
-        totalPubLen = 5 + qsPubLen + keyTemplate.publicKeyLen;
-        isFreeECCtemplate = TRUE;
-    }
-    else /* RSA */
-    {
-        status = SerializeRsaKeyAlloc ( MOC_ASYM(hwAccelCtx) pKey, privateKeyInfoDer, &pRsaSer, &rsaSerLen);
-        if (OK != status)
-            goto exit;
-
-        status = SerializeRsaKeyAlloc( MOC_ASYM(hwAccelCtx) pKey, publicKeyInfoDer, &pRsaPubSer, &rsaPubSerLen);
-        if (OK != status)
-            goto exit;
-
-        totalPrivLen = 4 + qsPrivLen + rsaSerLen; /* 4 byte length prefix */
-        totalPubLen = 5 + qsPubLen + rsaPubSerLen; /* BITSTRING, add initial 0x00 byte, and 4 byte length */
-    }
-
-    status = DIGI_MALLOC((void **) &pPriVal, totalPrivLen);
+    status = CRYPTO_INTERFACE_QS_getPrivateKeyAlloc(pKey->pQsCtx, &pSeed, &seedLen);
     if (OK != status)
         goto exit;
 
-    status = DIGI_MALLOC((void **) &pPubVal, totalPubLen);
-    if (OK != status)
+    status = ERR_INVALID_INPUT;
+    if (32 != seedLen)
         goto exit;
 
-    /* Little endian 4 byte lengths */
-    pPriVal[0] = (ubyte) (qsPrivLen & 0xff);
-    pPriVal[1] = (ubyte) ((qsPrivLen >> 8) & 0xff); 
-    pPriVal[2] = (ubyte) ((qsPrivLen >> 16) & 0xff); 
-    pPriVal[3] = (ubyte) ((qsPrivLen >> 24) & 0xff); 
-
-    status = DIGI_MEMCPY(pPriVal + 4, pQSPtr, qsPrivLen);
-    if (OK != status)
-        goto exit;
-
-    pPubVal[0] = 0;
-    pPubVal[1] = (ubyte) (qsPubLen & 0xff);
-    pPubVal[2] = (ubyte) ((qsPubLen >> 8) & 0xff); 
-    pPubVal[3] = (ubyte) ((qsPubLen >> 16) & 0xff); 
-    pPubVal[4] = (ubyte) ((qsPubLen >> 24) & 0xff); 
-
-    status = DIGI_MEMCPY(pPubVal + 5, pQSBuffer + 4, qsPubLen); /* public key starts after the 4 byte length */
-    if (OK != status)
-        goto exit;
-
-    if (pKey->clAlg < cid_RSA_2048_PKCS15) /* ECC */
+    if (pKey->clAlg == cid_EC_Ed25519 || pKey->clAlg == cid_EC_Ed448)
     {
-        status = DIGI_MEMCPY(pPriVal + 4 + qsPrivLen, keyTemplate.pPrivateKey, keyTemplate.privateKeyLen);
-        if (OK != status)
-            goto exit;
-        
-        status = DIGI_MEMCPY(pPubVal + 5 + qsPubLen, keyTemplate.pPublicKey, keyTemplate.publicKeyLen);
-        if (OK != status)
-            goto exit; 
-    }
-    else /* RSA */
-    {
-        status = DIGI_MEMCPY(pPriVal + 4 + qsPrivLen, pRsaSer, rsaSerLen);
-        if (OK != status)
-            goto exit;
-        
-        status = DIGI_MEMCPY(pPubVal + 5 + qsPubLen, pRsaPubSer, rsaPubSerLen); 
+        MEccKeyTemplate edTemplate = {0};
+
+        status = CRYPTO_INTERFACE_EC_getKeyParametersAllocAux(
+            MOC_ECC(hwAccelCtx) pKey->key.pECC, &edTemplate, MOC_GET_PRIVATE_KEY_DATA);
+        if (OK == status)
+        {
+            tradKeyLen = edTemplate.privateKeyLen;
+            status = DIGI_MALLOC_MEMCPY((void **) &pTradKey, tradKeyLen,
+                                       edTemplate.pPrivateKey, tradKeyLen);
+        }
+        (void) CRYPTO_INTERFACE_EC_freeKeyTemplateAux(pKey->key.pECC, &edTemplate);
         if (OK != status)
             goto exit;
     }
-    
-    /* finally ready to create the asn1 array */
-    status = MAsn1CreateElementArray (pTemplate, 6, MASN1_FNCT_ENCODE, NULL, &pArray);
+    else if (pKey->clAlg < cid_RSA_2048_PKCS15)
+    {
+        static const ubyte kEcVersion = 1;
+
+        status = CRYPTO_INTERFACE_EC_getKeyParametersAllocAux(
+            MOC_ECC(hwAccelCtx) pKey->key.pECC, &keyTemplate, MOC_GET_PRIVATE_KEY_DATA);
+        if (OK != status)
+            goto exit;
+
+        status = EC_getCurveIdFromKey(pKey->key.pECC, &curveId);
+        if (OK != status)
+            goto exit;
+
+        status = GetCurveOid(curveId, curveOid, sizeof(curveOid), &curveOidLen);
+        if (OK != status)
+            goto exit;
+        if (curveOidLen <= 2 || curveOidLen > sizeof(curveOid))
+        {
+            status = ERR_INVALID_INPUT;
+            goto exit;
+        }
+
+        status = MAsn1CreateElementArray(ecTemplate, 4, MASN1_FNCT_ENCODE, NULL, &pEcArray);
+        if (OK != status)
+            goto exit;
+
+        pEcArray[1].value.pValue = (ubyte *)&kEcVersion;
+        pEcArray[1].valueLen = 1;
+        pEcArray[1].state = MASN1_STATE_SET_COMPLETE;
+        pEcArray[2].value.pValue = keyTemplate.pPrivateKey;
+        pEcArray[2].valueLen = keyTemplate.privateKeyLen;
+        pEcArray[2].state = MASN1_STATE_SET_COMPLETE;
+        pEcArray[3].value.pValue = curveOid + 2;
+        pEcArray[3].valueLen = curveOidLen - 2;
+        pEcArray[3].state = MASN1_STATE_SET_COMPLETE;
+
+        status = MAsn1Encode(pEcArray, NULL, 0, &tradKeyLen);
+        if (OK == status)
+            status = ERR_INVALID_INPUT;
+        if (ERR_BUFFER_TOO_SMALL != status)
+            goto exit;
+
+        status = DIGI_MALLOC((void **) &pTradKey, tradKeyLen);
+        if (OK != status)
+            goto exit;
+
+        status = MAsn1Encode(pEcArray, pTradKey, tradKeyLen, &tradKeyLen);
+        if (OK != status)
+            goto exit;
+    }
+    else
+    {
+        status = SerializeRsaKeyAlloc(MOC_ASYM(hwAccelCtx) pKey, privateKeyInfoDer,
+                                      &pRsaKeyInfo, &rsaKeyInfoLen);
+        if (OK != status)
+            goto exit;
+
+        status = CRYPTO_findKeyInfoComponents(
+            pRsaKeyInfo, rsaKeyInfoLen, &pAlgId, &algIdLen,
+            &pKeyData, &keyDataLen, &isPrivate);
+        if (OK != status)
+            goto exit;
+
+        status = ERR_INVALID_INPUT;
+        if (!isPrivate || 0 == keyDataLen)
+            goto exit;
+
+        status = DIGI_MALLOC_MEMCPY((void **) &pTradKey, keyDataLen, pKeyData, keyDataLen);
+        if (OK != status)
+            goto exit;
+        tradKeyLen = keyDataLen;
+    }
+
+    status = ERR_INVALID_INPUT;
+    if (0 == tradKeyLen || seedLen > 0xFFFFFFFFu - tradKeyLen)
+        goto exit;
+    compositeKeyLen = seedLen + tradKeyLen;
+
+    status = DIGI_MALLOC((void **) &pCompositeKey, compositeKeyLen);
     if (OK != status)
         goto exit;
-    
+
+    status = DIGI_MEMCPY(pCompositeKey, pSeed, seedLen);
+    if (OK != status)
+        goto exit;
+    status = DIGI_MEMCPY(pCompositeKey + seedLen, pTradKey, tradKeyLen);
+    if (OK != status)
+        goto exit;
+
+    status = MAsn1CreateElementArray(pTemplate, 5, MASN1_FNCT_ENCODE, NULL, &pArray);
+    if (OK != status)
+        goto exit;
+
     pArray[1].value.pValue = &version;
     pArray[1].valueLen = 1;
     pArray[1].state = MASN1_STATE_SET_COMPLETE;
-    
-    pArray[3].value.pValue = (ubyte *) pOid;
+    pArray[3].value.pValue = pOid;
     pArray[3].valueLen = oidLen;
     pArray[3].state = MASN1_STATE_SET_COMPLETE;
-    
-    pArray[4].value.pValue = pPriVal;
-    pArray[4].valueLen = totalPrivLen;
+    pArray[4].value.pValue = pCompositeKey;
+    pArray[4].valueLen = compositeKeyLen;
     pArray[4].state = MASN1_STATE_SET_COMPLETE;
-    
-    pArray[5].value.pValue = pPubVal;
-    pArray[5].valueLen = totalPubLen;
-    pArray[5].state = MASN1_STATE_SET_COMPLETE;
-    
-    status = MAsn1Encode (pArray, NULL, 0, &derLen);
+
+    status = MAsn1Encode(pArray, NULL, 0, &derLen);
     if (OK == status)
         status = ERR_INVALID_INPUT;
     if (ERR_BUFFER_TOO_SMALL != status)
         goto exit;
-    
-    status = DIGI_MALLOC ((void **)&pDer, derLen);
+
+    status = DIGI_MALLOC((void **) &pDer, derLen);
     if (OK != status)
         goto exit;
-    
-    status = MAsn1Encode (pArray, pDer, derLen, &derLen);
+    status = MAsn1Encode(pArray, pDer, derLen, &derLen);
     if (OK != status)
         goto exit;
-    
-    *ppEncoding = pDer; pDer = NULL;
+
+    *ppEncoding = pDer;
+    pDer = NULL;
     *pEncodingLen = derLen;
-    
+
 exit:
-    
+    if (NULL != pEcArray)
+    {
+        pEcArray[1].value.pValue = NULL;
+        pEcArray[2].value.pValue = NULL;
+        pEcArray[3].value.pValue = NULL;
+        (void) MAsn1FreeElementArray(&pEcArray);
+    }
     if (NULL != pArray)
     {
         pArray[1].value.pValue = NULL;
-        pArray[1].valueLen = 0;
-        MAsn1FreeElementArray (&pArray);
+        pArray[3].value.pValue = NULL;
+        pArray[4].value.pValue = NULL;
+        (void) MAsn1FreeElementArray(&pArray);
     }
-    
-    if (NULL != pDer)
-    {
-        DIGI_MEMSET_FREE (&pDer, derLen);
-    }
-    
-    if (NULL != pPriVal)
-    {
-        DIGI_MEMSET_FREE (&pPriVal, totalPrivLen);
-    }
-    
-    if (NULL != pPubVal)
-    {
-        DIGI_MEMSET_FREE (&pPubVal, totalPubLen);
-    }
-    
-    if (NULL != pQSBuffer)
-    {
-        DIGI_MEMSET_FREE (&pQSBuffer, qsBufLen);
-    }
-
+    if (NULL != pSeed)
+        (void) DIGI_MEMSET_FREE(&pSeed, seedLen);
+    if (NULL != pTradKey)
+        (void) DIGI_MEMSET_FREE(&pTradKey, tradKeyLen);
+    if (NULL != pTradPub)
+        (void) DIGI_FREE((void **) &pTradPub);
+    if (NULL != pRsaKeyInfo)
+        (void) DIGI_MEMSET_FREE(&pRsaKeyInfo, rsaKeyInfoLen);
+    if (NULL != pCompositeKey)
+        (void) DIGI_MEMSET_FREE(&pCompositeKey, compositeKeyLen);
     if (NULL != pOid)
-    {
-        DIGI_MEMSET_FREE(&pOid, oidLen);
-    }
-    
-    if (isFreeECCtemplate)
-    {
+        (void) DIGI_MEMSET_FREE(&pOid, oidLen);
+    if (NULL != pDer)
+        (void) DIGI_MEMSET_FREE(&pDer, derLen);
+    if (NULL != keyTemplate.pPrivateKey || NULL != keyTemplate.pPublicKey)
         (void) EC_freeKeyTemplate(pKey->key.pECC, &keyTemplate);
-    }
-
-    if (NULL != pRsaSer)
-    {
-        (void) DIGI_MEMSET_FREE(&pRsaSer, rsaSerLen);
-    }
-
-    if (NULL != pRsaPubSer)
-    {
-        (void) DIGI_MEMSET_FREE (&pRsaPubSer, rsaPubSerLen);
-    }
 
     return status;
 }
@@ -294,26 +308,26 @@ static MSTATUS DerEncodeHybridPublicKeyAlloc(MOC_ASYM(hwAccelDescr hwAccelCtx) A
 
 static MSTATUS DeserializeHybridKey(MOC_ASYM(hwAccelDescr hwAccelCtx) ubyte *pSerializedKey, ubyte4 serializedKeyLen, AsymmetricKey *pAsymKey)
 {
-    MSTATUS status = OK;
+    MSTATUS status = ERR_NULL_POINTER;
     MAsn1Element *pArray = NULL;
     ubyte4 bytesRead = 0;
     ubyte *pOid = NULL;
     ubyte4 oidLen = 0;
-    ubyte4 oidIndex = 3;
-    ubyte4 pubIndex = 5; 
-    ubyte *pPrivBuff = NULL;
-    ubyte4 privBuffLen = 0;
-    ubyte *pPubBuff = NULL;
-    ubyte4 pubBuffLen = 0;
-    QS_CTX *pQsCtx = NULL;
-    ubyte4 qsPrivLen = 0;
-    ECCKey *pEccKey = NULL;
-    ubyte4 qsPubLen = 0;
+    ubyte *pCompositeKey = NULL;
+    ubyte4 compositeKeyLen = 0;
+    ubyte *pTradPriv = NULL;
+    ubyte4 tradPrivLen = 0;
+    ubyte *pEccPriv = NULL;
+    ubyte4 eccPrivLen = 0;
+    ubyte *pEccPub = NULL;
+    ubyte4 eccPubLen = 0;
+    ubyte4 eccCurveId = 0;
     ubyte4 clAlgId = 0;
     ubyte4 qsAlgId = 0;
-    ubyte *pQsBuff = NULL;
-    ubyte *pQsTmpBuff = NULL;
-    ubyte4 qsBuffLen = 0;
+    ubyte expectedVersion = 0;
+    QS_CTX *pQsCtx = NULL;
+    ECCKey *pEccKey = NULL;
+    MAlgoId *pAlgoId = NULL;
 
     MAsn1TypeAndCount pTemplate[6] =
     {
@@ -322,169 +336,120 @@ static MSTATUS DeserializeHybridKey(MOC_ASYM(hwAccelDescr hwAccelCtx) ubyte *pSe
         { MASN1_TYPE_SEQUENCE, 1 },
         { MASN1_TYPE_OID, 0 },
         { MASN1_TYPE_OCTET_STRING, 0 },
-        { MASN1_TYPE_BIT_STRING | MASN1_OPTIONAL | MASN1_EXPLICIT | 1, 0 }
+        { MASN1_TYPE_BIT_STRING | MASN1_OPTIONAL | MASN1_IMPLICIT | 1, 0 }
     };
 
-    status = MAsn1CreateElementArray (pTemplate, 6, MASN1_FNCT_DECODE, NULL, &pArray);
-    if (OK != status)
-      goto exit;
+    if (NULL == pSerializedKey || NULL == pAsymKey)
+        goto exit;
 
-    status = MAsn1Decode (pSerializedKey, serializedKeyLen, pArray, &bytesRead);
+    status = MAsn1CreateElementArray(pTemplate, 6, MASN1_FNCT_DECODE, NULL, &pArray);
     if (OK != status)
         goto exit;
 
-    pOid = pArray[oidIndex].encoding.pEncoding;
-    oidLen = pArray[oidIndex].encodingLen;
+    status = MAsn1Decode(pSerializedKey, serializedKeyLen, pArray, &bytesRead);
+    if (OK != status)
+        goto exit;
 
-    /* 0x06: OBJECT IDENTIFIER Tag number */
-    if (0x06 != pOid[0])
+    status = ERR_INVALID_INPUT;
+    if (bytesRead != serializedKeyLen || 1 != pArray[1].valueLen)
+        goto exit;
+    if (NULL != pArray[5].value.pValue)
     {
-        status = ERR_INVALID_INPUT;    
+        expectedVersion = 1;
+        if (pArray[5].valueLen < 2 || 0 != pArray[5].value.pValue[0])
+            goto exit;
+    }
+    if (expectedVersion != pArray[1].value.pValue[0])
+        goto exit;
+
+    pOid = pArray[3].encoding.pEncoding;
+    oidLen = pArray[3].encodingLen;
+    if (NULL == pOid || oidLen < 3 || 0x06 != pOid[0])
+    {
+        status = ERR_INVALID_INPUT;
         goto exit;
     }
 
-    /* skip OID Tag number and validate the rest of the oid, obtaining the curve and qsAlg if valid */
     status = CRYPTO_getHybridCurveAlgoFromOID(pOid + 2, oidLen - 2, &clAlgId, &qsAlgId);
     if (OK != status)
         goto exit;
+
+    pCompositeKey = pArray[4].value.pValue;
+    compositeKeyLen = pArray[4].valueLen;
+    status = ERR_INVALID_INPUT;
+    if (NULL == pCompositeKey || compositeKeyLen <= 32)
+        goto exit;
+
+    pTradPriv = pCompositeKey + 32;
+    tradPrivLen = compositeKeyLen - 32;
 
     status = CRYPTO_INTERFACE_QS_newCtx(MOC_HASH(hwAccelCtx) &pQsCtx, qsAlgId);
     if (OK != status)
         goto exit;
 
-    pPrivBuff = pArray[4].value.pValue;
-    privBuffLen = pArray[4].valueLen;
-
-    pPubBuff = pArray[pubIndex].value.pValue;
-    pubBuffLen = pArray[pubIndex].valueLen;
-
-    status = ERR_INVALID_INPUT;
-    if (NULL == pPrivBuff || privBuffLen < 4)
+    status = CRYPTO_INTERFACE_QS_setPrivateKey(pQsCtx, pCompositeKey, 32);
+    if (OK != status)
         goto exit;
 
-    /* check the initial length of qs keys */
-    qsPrivLen = ((ubyte4) pPrivBuff[0]) | (((ubyte4)pPrivBuff[1]) << 8) | 
-               (((ubyte4)pPrivBuff[2]) << 16) | (((ubyte4)pPrivBuff[3]) << 24);
-
-    if (qsPrivLen > privBuffLen - 4)
-        goto exit;
-
-    if (NULL != pPubBuff && pubBuffLen < 5)
-        goto exit;
-
-    if (NULL != pPubBuff)
-    {
-        /* skip past 0x00 byte for bitstring non-compat format */
-        qsPubLen = ((ubyte4) pPubBuff[1]) | (((ubyte4)pPubBuff[2]) << 8) | 
-                   (((ubyte4)pPubBuff[3]) << 16) | (((ubyte4)pPubBuff[4]) << 24);
-        
-        if (qsPubLen > pubBuffLen - 5)
-            goto exit; /* still status = ERR_INVALID_INPUT */
-
-        /* Guard the ubyte4 length calculation before allocating the combined buffer. */
-        if (qsPrivLen > 0xFFFFFFFFu - 8u || qsPubLen > 0xFFFFFFFFu - 8u - qsPrivLen)
-            goto exit;
-
-        qsBuffLen = 4 + qsPubLen + 4 + qsPrivLen;
-    
-        status = DIGI_MALLOC((void **) &pQsBuff, qsBuffLen);
-        if (OK != status)
-            goto exit;
-               
-        pQsTmpBuff = pQsBuff;
-        pQsTmpBuff[0] = (ubyte)(qsPubLen >> 24);
-        pQsTmpBuff[1] = (ubyte)(qsPubLen >> 16);
-        pQsTmpBuff[2] = (ubyte)(qsPubLen >> 8);
-        pQsTmpBuff[3] = (ubyte)(qsPubLen);
-    
-        pQsTmpBuff += 4;
-    
-        if (qsPubLen > 0)
-        {
-            status = DIGI_MEMCPY(pQsTmpBuff, pPubBuff + 5, qsPubLen);
-            if (OK != status)
-                goto exit;
-    
-            pQsTmpBuff += qsPubLen;
-        }
-    
-        pQsTmpBuff[0] = (ubyte)(qsPrivLen >> 24);
-        pQsTmpBuff[1] = (ubyte)(qsPrivLen >> 16);
-        pQsTmpBuff[2] = (ubyte)(qsPrivLen >> 8);
-        pQsTmpBuff[3] = (ubyte)(qsPrivLen);
-    
-        pQsTmpBuff += 4;
-
-        status = DIGI_MEMCPY(pQsTmpBuff, pPrivBuff + 4, qsPrivLen);
-        if (OK != status)
-            goto exit;
-
-        status = CRYPTO_INTERFACE_QS_deserializeKey(pQsCtx, MOC_ASYM_KEY_TYPE_PRIVATE, pQsBuff, qsBuffLen);
-        if (OK != status)
-            goto exit;
-    }
-    else /* we didn't have a valid public key, just set the private key, eventually one of these 2 flows will win out */
-    {
-        status = CRYPTO_INTERFACE_QS_setPrivateKey(pQsCtx, pPrivBuff + 4, qsPrivLen);
-        if (OK != status)
-            goto exit;
-    }
-     
-    if (clAlgId < cid_RSA_2048_PKCS15) /* ECC */
+    if (clAlgId == cid_EC_Ed25519 || clAlgId == cid_EC_Ed448)
     {
         status = CRYPTO_INTERFACE_EC_newKeyAux(clAlgId, &pEccKey);
         if (OK != status)
-          goto exit;
-        
-        if (pubBuffLen > 5 + qsPubLen)
-        {
-            status = CRYPTO_INTERFACE_EC_setKeyParametersAux(MOC_ECC(hwAccelCtx) pEccKey, pPubBuff + 5 + qsPubLen, pubBuffLen - 5 - qsPubLen, 
-                                                             pPrivBuff + 4 + qsPrivLen, privBuffLen - 4 - qsPrivLen);
-        }
-        else /* private key only. Eventually remove? */
-        {
-            status = CRYPTO_INTERFACE_EC_setKeyParametersAux(MOC_ECC(hwAccelCtx) pEccKey, NULL, 0, 
-                                                             pPrivBuff + 4 + qsPrivLen, privBuffLen - 4 - qsPrivLen);            
-        }
+            goto exit;
+
+        status = CRYPTO_INTERFACE_EC_setKeyParametersAux(
+            MOC_ECC(hwAccelCtx) pEccKey, NULL, 0, pTradPriv, tradPrivLen);
         if (OK != status)
             goto exit;
 
-        pAsymKey->key.pECC = pEccKey; pEccKey = NULL;
+        pAsymKey->key.pECC = pEccKey;
+        pEccKey = NULL;
     }
-    else /* RSA */
+    else if (clAlgId < cid_RSA_2048_PKCS15)
     {
-        /* this should deserialize public key too as part of the private serialization */
-        status = DeserializeRsaKey(MOC_ASYM(hwAccelCtx) pPrivBuff + 4 + qsPrivLen, privBuffLen - 4 - qsPrivLen, pAsymKey, NULL);
+        status = DeserializeEccKeyPKCS8X509(
+            NULL, pTradPriv, tradPrivLen, &eccCurveId,
+            &pEccPriv, &eccPrivLen, &pEccPub, &eccPubLen, &pAlgoId);
         if (OK != status)
             goto exit;
 
-        /* Potentially later: deserialize the RSA pub out of the compositePublicKeyInfo and compare that it matches */
+        status = ERR_INVALID_INPUT;
+        if (clAlgId != eccCurveId || NULL == pEccPriv || 0 == eccPrivLen)
+            goto exit;
+
+        status = CRYPTO_INTERFACE_EC_newKeyAux(clAlgId, &pEccKey);
+        if (OK != status)
+            goto exit;
+
+        status = CRYPTO_INTERFACE_EC_setKeyParametersAux(
+            MOC_ECC(hwAccelCtx) pEccKey, NULL, 0, pEccPriv, eccPrivLen);
+        if (OK != status)
+            goto exit;
+
+        pAsymKey->key.pECC = pEccKey;
+        pEccKey = NULL;
+    }
+    else
+    {
+        status = DeserializeRsaKey(MOC_ASYM(hwAccelCtx) pTradPriv, tradPrivLen, pAsymKey, NULL);
+        if (OK != status)
+            goto exit;
     }
 
-    /* change type to hybrid */
     pAsymKey->type = akt_hybrid;
-    pAsymKey->pQsCtx = pQsCtx; pQsCtx = NULL;
+    pAsymKey->pQsCtx = pQsCtx;
+    pQsCtx = NULL;
     pAsymKey->clAlg = clAlgId;
 
 exit:
-
-    /* allocation of an RSA key is final step for those, no cleanup necc */
     if (NULL != pEccKey)
-    {
         (void) CRYPTO_INTERFACE_EC_deleteKeyAux(&pEccKey);
-    }
     if (NULL != pQsCtx)
-    {
         (void) CRYPTO_INTERFACE_QS_deleteCtx(&pQsCtx);
-    }
     if (NULL != pArray)
-    {
-        (void) MAsn1FreeElementArray (&pArray);
-    }
-    if (NULL != pQsBuff)
-    {
-        (void) DIGI_MEMSET_FREE(&pQsBuff, qsBuffLen);
-    }
+        (void) MAsn1FreeElementArray(&pArray);
+    if (NULL != pAlgoId)
+        (void) ALG_ID_free(&pAlgoId);
 
     return status;
 }
@@ -567,7 +532,7 @@ extern MSTATUS KeySerializeHybrid (
         }
         else
         {
-            /* Deserialization PKCS8 keys only works for NIST curves, edDSA 25519 and edDSA 448 keys not supported */
+            /* RFC 10073 private keys use the ML-DSA seed followed by the traditional private-key encoding. */
             status = DeserializeHybridKey(MOC_ASYM(hwAccelCtx) *ppSerializedKey, *pSerializedKeyLen, pAsymKey);
         }
     }
