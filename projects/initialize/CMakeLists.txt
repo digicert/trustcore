@@ -251,8 +251,10 @@ if(BUILD_FOR_OSI)
     set(PLATFORM_LIB        "${LIB_DIR}/platform.lib")
     set(COMMON_LIB          "${LIB_DIR}/common.lib")
   else()
-    set(PLATFORM_LIB        "${LIB_DIR}/libplatform.so")
-    set(COMMON_LIB          "${LIB_DIR}/libcommon.so")
+    set(PLATFORM_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}platform${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(COMMON_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}common${CMAKE_SHARED_LIBRARY_SUFFIX}")
   endif()
 
   set(LIB_LINK_ORDER
