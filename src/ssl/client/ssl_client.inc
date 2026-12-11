@@ -4021,8 +4021,8 @@ SSL_CLIENT_sendClientResponseBlock(SSLSocket* pSSLSock)
 #ifdef __ENABLE_DIGICERT_PQC__
         case akt_hybrid:
 
-            if (OK > (status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(pSSLSock->hwAccelCookie)
-                                                                    &pSSLSock->mutualAuthKey, TRUE, &lenSignature)))
+            if (OK > (status = CRYPTO_INTERFACE_QS_compositeGetSigLen(
+                MOC_ASYM(pSSLSock->hwAccelCookie) &pSSLSock->mutualAuthKey, &lenSignature)))
             {
                 goto exit;
             }

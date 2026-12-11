@@ -3342,7 +3342,7 @@ static MSTATUS TRUSTEDGE_certificateMainProcessArgs(
 #endif
             pArgs->gKeyType = akt_rsa_pss;
     }
-    else if (akt_rsa != pArgs->gKeyType && pArgs->gKeyIsPss)
+    else if (akt_rsa != pArgs->gKeyType && akt_hybrid != pArgs->gKeyType && pArgs->gKeyIsPss)
     {
         MSG_LOG_printEx(MSG_LOG_WARNING, "TRUSTEDGE-CERTIFICATE", "-pss specified but key is not an RSA key. -pss will be ignored.%s", "\n");
     }

@@ -266,8 +266,8 @@ MOC_EXTERN MSTATUS  CRYPTO_setECCParameters(MOC_ECC(hwAccelDescr hwAccelCtx) Asy
  *                  structure to be populated.
  * @param clAlgId   The classical algorithm identifier from ca_mgmt.h.
  * @param qsAlgId   The quantum safe algorithm identifier from ca_mgmt.h.
- * @param pPubKey   The hybrid public key consisting of an ECC point followed
- *                  by the QS public key.
+ * @param pPubKey   The RFC 10073 composite public key, consisting of the
+ *                  ML-DSA public key followed by the traditional public key.
  * @param pubKeyLen Length in bytes of the hybrid public key.
  *
  * @return          \c OK (0) if successful, otherwise a negative number

@@ -34,6 +34,7 @@
 #include "../common/debug_console.h"
 
 #include "../asn1/mocasn1.h"
+#include "../asn1/oiddefs.h"
 
 #include "../crypto/pubcrypto.h"
 #include "../crypto/pubcrypto_data.h"
@@ -185,12 +186,12 @@ static ubyte4 MLDSA_OID_LEN = 11;
 #define MLDSA_OID_MIN 17
 #define MLDSA_OID_MAX 19
 
-/* OID: 2.16.840.1.114027.80.8.1.x where x = 60 to 75 */
+/* OID: 1.3.6.1.5.5.7.6.x where x = 37 to 54 */
 static ubyte ASN1_mldsa_composite_OID[] =
-{ 0x06, 0x0b, 0x60, 0x86, 0x48, 0x01, 0x86, 0xFA, 0x6B, 0x50, 0x08, 0x01, 0x00};
-static ubyte4 MLDSA_COMPOSITE_OID_LEN = 13;
-#define MLDSA_COMPOSITE_OID_MIN 60
-#define MLDSA_COMPOSITE_OID_MAX 75
+{ 0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x00};
+static ubyte4 MLDSA_COMPOSITE_OID_LEN = 10;
+#define MLDSA_COMPOSITE_OID_MIN 37
+#define MLDSA_COMPOSITE_OID_MAX 54
 #endif /* __ENABLE_DIGICERT_PQC__ */
 
 /* OID: 1.2.840.113549.3.(subtype) */
@@ -2403,9 +2404,6 @@ DIGI_CMS_U_setHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey *p
     ubyte         *pSignature = NULL;
     ubyte         *pEncoded = NULL;
     ubyte4        encodedLen;
-    ubyte         *pDomain = NULL;
-    ubyte4        domainLen = 0;
-    ubyte4        qsAlg = 0;
 
     MAsn1Element *pHybrid = NULL;
     MAsn1Element *pHybridSign = NULL;
@@ -2433,7 +2431,7 @@ DIGI_CMS_U_setHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey *p
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pAsymKey, TRUE, &totalSigLen);
+    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pAsymKey, &totalSigLen);
     if (OK != status)
         goto exit;
 
@@ -2441,16 +2439,10 @@ DIGI_CMS_U_setHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey *p
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_INTERFACE_QS_getAlg(pAsymKey->pQsCtx, &qsAlg);
-    if (OK != status)
-        goto exit;
-
-    status = CRYPTO_getAlgoOIDAlloc(pAsymKey->clAlg, qsAlg, &pDomain, &domainLen);
-    if (OK != status)
-        goto exit;
-
-    status = CRYPTO_INTERFACE_QS_compositeSign(MOC_ASYM(hwAccelCtx) pAsymKey, TRUE, rngFun, rngArg, pDomain, domainLen,
-                                               (ubyte *) pHashResult, hashResultLen, pSignature, totalSigLen, &totalSigLen);
+    status = CRYPTO_INTERFACE_QS_compositeSign(
+        MOC_ASYM(hwAccelCtx) pAsymKey, rngFun, rngArg,
+        NULL, 0,
+        pHashResult, hashResultLen, pSignature, totalSigLen, &totalSigLen);
     if (OK != status)
         goto exit;
 
@@ -2482,11 +2474,6 @@ exit:
     DIGI_FREE ((void**)&pEncoded);
     MAsn1FreeElementArray (&pHybridSign);
     MAsn1FreeElementArray (&pHybrid);
-
-    if (NULL != pDomain)
-    {
-        (void) DIGI_MEMSET_FREE(&pDomain, domainLen);
-    }
 
     return status;
 }
@@ -3649,60 +3636,35 @@ DIGI_CMS_U_getSignerAlgorithmHashType(const ubyte  *pOID,
 {
     MSTATUS status = OK;
     sbyte4  cmpResult;
-
-    /* Skip? */
-    status = DIGI_MEMCMP (HASH_md5_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
+    ubyte4 i;
+    const struct
     {
-        *pHashAlg = ht_md5;
-        goto exit;
-    }
+        const ubyte *pOID;
+        ubyte4 oidLen;
+        ubyte4 hashAlg;
+    } algorithms[] = {
+        { HASH_md5_OID + 2, sizeof(HASH_md5_OID) - 2, ht_md5 },
+        { HASH_sha1_OID + 2, sizeof(HASH_sha1_OID) - 2, ht_sha1 },
+        { HASH_sha224_OID + 2, sizeof(HASH_sha224_OID) - 2, ht_sha224 },
+        { HASH_sha256_OID + 2, sizeof(HASH_sha256_OID) - 2, ht_sha256 },
+        { HASH_sha384_OID + 2, sizeof(HASH_sha384_OID) - 2, ht_sha384 },
+        { HASH_sha512_OID + 2, sizeof(HASH_sha512_OID) - 2, ht_sha512 },
+        { shake256_OID + 1, shake256_OID[0], ht_shake256 }
+    };
 
-    status = DIGI_MEMCMP (HASH_sha1_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
+    for (i = 0; i < sizeof(algorithms) / sizeof(algorithms[0]); i++)
     {
-        *pHashAlg = ht_sha1;
-        goto exit;
-    }
+        if (oidLen != algorithms[i].oidLen)
+            continue;
 
-    status = DIGI_MEMCMP (HASH_sha224_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_sha224;
-        goto exit;
-    }
-
-    status = DIGI_MEMCMP (HASH_sha256_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_sha256;
-        goto exit;
-    }
-
-    status = DIGI_MEMCMP (HASH_sha384_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_sha384;
-        goto exit;
-    }
-
-    status = DIGI_MEMCMP (HASH_sha512_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_sha512;
-        goto exit;
+        status = DIGI_MEMCMP (algorithms[i].pOID, pOID, oidLen, &cmpResult);
+        if (OK != status)
+            goto exit;
+        if (0 == cmpResult)
+        {
+            *pHashAlg = algorithms[i].hashAlg;
+            goto exit;
+        }
     }
 
     /* Not found */
@@ -7157,13 +7119,11 @@ DIGI_CMS_U_extractHybridKey(MOC_ASYM(hwAccelDescr hwAccelCtx)
     pPubKey = pRootPar[3].value.pValue;
     pubKeyLen = pRootPar[3].valueLen;
 
-    /* ASN1 INTEGERs are signed so it's possible 0x00 is added to make sure the
-     value is represented as positive so check for that */
-    if (0 == pPubKey[0])
-    {
-        pPubKey++;
-        pubKeyLen--;
-    }
+    status = ERR_CERT_INVALID_STRUCT;
+    if (NULL == pPubKey || 0 == pubKeyLen || 0 != pPubKey[0])
+        goto exit;
+    pPubKey++;
+    pubKeyLen--;
 
     status = CRYPTO_getCompositeAlgs(compositeAlg, &clAlg, &qsAlg);
     if (OK != status)
@@ -7551,9 +7511,6 @@ DIGI_CMS_U_verifyHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx)
     
     ubyte *pActualSig = NULL;
     ubyte4 actualSigLen = 0;
-    ubyte *pDomain = NULL;
-    ubyte4 domainLen = 0;
-    ubyte4 qsAlg = 0;
 
     MAsn1Element    *pHybridSign = NULL;
 
@@ -7604,25 +7561,14 @@ DIGI_CMS_U_verifyHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx)
         goto exit;
     }
     
-    status = CRYPTO_INTERFACE_QS_getAlg(pKey->pQsCtx, &qsAlg);
-    if (OK != status)
-        goto exit;
-
-    status = CRYPTO_getAlgoOIDAlloc(pKey->clAlg, qsAlg, &pDomain, &domainLen);
-    if (OK != status)
-        goto exit;
-
-    status = CRYPTO_INTERFACE_QS_compositeVerify( MOC_ASYM(hwAccelCtx) pKey, TRUE, pDomain, domainLen,
-                                                  (ubyte *) pHashResult, hashResultLen, pActualSig, actualSigLen, pSigFail);
+    status = CRYPTO_INTERFACE_QS_compositeVerify(
+        MOC_ASYM(hwAccelCtx) pKey, NULL, 0,
+        pHashResult, hashResultLen,
+        pActualSig, actualSigLen, pSigFail);
 exit:
 
     MAsn1FreeElementArray (&pHybridSign);
 
-    if (NULL != pDomain)
-    {
-        (void) DIGI_MEMSET_FREE(&pDomain, domainLen);
-    }
-    
     return status;
 }
 
@@ -8027,13 +7973,16 @@ DIGI_CMS_U_setSignerSignatureHybrid(MOC_CMS_ASN1_Memory *pMem,
     ubyte4 encLen = 0;
 
     ubyte4 qsAlgId = 0;
+    ubyte4 preHashAlgo = 0;
     ubyte *pOid = NULL;
     ubyte4 oidLen = 0;
 
-    /* validate we have a supported hashId, ie hashId matches with respect to the the curve */
-    if ( ((cid_EC_P256 == pKey->clAlg || cid_RSA_3072_PKCS15 == pKey->clAlg || cid_RSA_3072_PSS == pKey->clAlg 
-                                      || cid_RSA_2048_PKCS15 == pKey->clAlg || cid_RSA_2048_PSS == pKey->clAlg ) && ht_sha256 != digestAlg) || 
-         ((cid_EC_P384 == pKey->clAlg || cid_RSA_4096_PKCS15 == pKey->clAlg || cid_RSA_4096_PSS == pKey->clAlg ) && ht_sha384 != digestAlg) )
+    status = CRYPTO_INTERFACE_QS_compositeGetPreHashAlgorithm(
+        pKey, &preHashAlgo);
+    if (OK != status)
+        goto exit;
+
+    if (digestAlg != preHashAlgo)
     {
         status = ERR_INVALID_INPUT;
         goto exit;

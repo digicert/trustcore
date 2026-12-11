@@ -7844,8 +7844,8 @@ SSL_SERVER_sendServerHello(SSLSocket* pSSLSock)
                 break;
 #ifdef __ENABLE_DIGICERT_PQC__
             case akt_hybrid:
-                if (OK > (status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(pSSLSock->hwAccelCookie) 
-                                                                          &pSSLSock->handshakeKey, TRUE, &lenSignature)))
+                if (OK > (status = CRYPTO_INTERFACE_QS_compositeGetSigLen(
+                    MOC_ASYM(pSSLSock->hwAccelCookie) &pSSLSock->handshakeKey, &lenSignature)))
                 {
                     goto exit;
                 }
@@ -8419,8 +8419,8 @@ SSL_SERVER_sendServerHello(SSLSocket* pSSLSock)
 #endif
 #ifdef __ENABLE_DIGICERT_PQC__
                         case akt_hybrid:
-                            if (OK > (status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(pSSLSock->hwAccelCookie) 
-                                                                                      &pSSLSock->handshakeKey, TRUE, &tmpLen)))
+                            if (OK > (status = CRYPTO_INTERFACE_QS_compositeGetSigLen(
+                                MOC_ASYM(pSSLSock->hwAccelCookie) &pSSLSock->handshakeKey, &tmpLen)))
                             {
                                 goto exit;
                             }

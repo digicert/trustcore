@@ -143,6 +143,8 @@ static MSTATUS crypto_interface_composite_sign_verify_example(const char *pKeyFi
     ubyte *pSig = NULL;
     ubyte4 sigLen = 0;
     ubyte4 vStatus = 1;
+    ubyte preHashedMessage[64];
+    ubyte4 preHashedMessageLen = 0;
 
     /* Data to be signed and verified. (Full message) */
     ubyte pMessage[32] =
@@ -159,8 +161,14 @@ static MSTATUS crypto_interface_composite_sign_verify_example(const char *pKeyFi
     if (OK != status)
         goto exit;
 
-    /* get the signature Len. For this example we'll do simple concatenation and enter false on length prefixing */
-    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(&asymKey, FALSE, &sigLen);
+    status = CRYPTO_INTERFACE_QS_compositePreHashMessage(
+        &asymKey, pMessage, messageLen, preHashedMessage,
+        sizeof(preHashedMessage), &preHashedMessageLen);
+    if (OK != status)
+        goto exit;
+
+    /* get the maximum signature length for the composite key */
+    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(&asymKey, &sigLen);
     if (OK != status)
         goto exit;
 
@@ -169,10 +177,9 @@ static MSTATUS crypto_interface_composite_sign_verify_example(const char *pKeyFi
     if (OK != status)
         goto exit;
 
-    /* sign the message, false on length prefixing, and empty domain. 
-       In practice domain may be an OID for SSL or a string identifier for SSH */
-    status = CRYPTO_INTERFACE_QS_compositeSign(&asymKey, FALSE, RANDOM_rngFun, g_pRandomContext, NULL, 0,
-                                               pMessage, messageLen, pSig, sigLen, &sigLen);
+    status = CRYPTO_INTERFACE_QS_compositeSign(
+        &asymKey, RANDOM_rngFun, g_pRandomContext, NULL, 0, preHashedMessage,
+        preHashedMessageLen, pSig, sigLen, &sigLen);
     if (OK != status)
         goto exit;
 
@@ -186,8 +193,9 @@ static MSTATUS crypto_interface_composite_sign_verify_example(const char *pKeyFi
     if (OK != status)
         goto exit;
 
-    /* verify, false length prefixing, and empty domain */
-    status = CRYPTO_INTERFACE_QS_compositeVerify(&asymKey, FALSE, NULL, 0, pMessage, messageLen, pSig, sigLen, &vStatus);
+    status = CRYPTO_INTERFACE_QS_compositeVerify(
+        &asymKey, NULL, 0, preHashedMessage, preHashedMessageLen,
+        pSig, sigLen, &vStatus);
     if (OK != status)
         goto exit;
 

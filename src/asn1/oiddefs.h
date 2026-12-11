@@ -398,7 +398,7 @@ MOC_EXTERN const ubyte id_on_hardwareModuleName_OID[]; /* 1.3.6.1.5.5.7.8.4 */
 MOC_EXTERN const ubyte mocana_networkLinker_OID[];  /* 1.3.6.1.4.1.14421.3 */
 
 MOC_EXTERN const ubyte pure_pqc_sig_OID[];    /* 2.16.840.1.101.3.4.3.x      for x=17 to 31 */
-MOC_EXTERN const ubyte mldsa_composite_OID[]; /* 2.16.840.1.114027.80.8.1.x  for x=60 to 75 */
+MOC_EXTERN const ubyte mldsa_composite_OID[]; /* 1.3.6.1.5.5.7.6.x  for x=37 to 54 */
 
 MOC_EXTERN const ubyte fndsa_512_OID[];       /* 1.3.9999.3.6 */               
 MOC_EXTERN const ubyte fndsa_1024_OID[];      /* 1.3.9999.3.9 */   

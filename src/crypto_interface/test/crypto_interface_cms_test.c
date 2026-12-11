@@ -30,6 +30,7 @@
 #include "../../crypto/moccms.h"
 #include "../../crypto/moccms_util.h"
 #include "../../crypto/pqc/pqc_ser.h"
+#include "../../crypto_interface/crypto_interface_qs_composite.h"
 
 #include <stdio.h>
 
@@ -506,6 +507,8 @@ static int mocencode_cms_test_signTextDefinite(const char *pKeyFile, const char 
     struct AsymmetricKey key = { 0 };
     ubyte *pCMS = NULL;
     ubyte4 cmsLen = 0;
+    ubyte *pDigestOid = NIST_SHA256_OID;
+    ubyte4 digestOidLen = sizeof(NIST_SHA256_OID);
     MOC_CMS_action action = isCertInline ? E_MOC_CMS_sa_addCert : E_MOC_CMS_sa_none;
     
     /* verify vars */
@@ -568,11 +571,32 @@ static int mocencode_cms_test_signTextDefinite(const char *pKeyFile, const char 
     if (0 < retval)
        goto exit;
 
+#if defined(__ENABLE_DIGICERT_PQC__)
+    if (akt_hybrid == key.type)
+    {
+        ubyte4 preHashAlgo = 0;
+        status = CRYPTO_INTERFACE_QS_compositeGetPreHashAlgorithm(&key, &preHashAlgo);
+        retval += UNITTEST_STATUS(15, status);
+        if (OK != status)
+            goto exit;
+        if (ht_sha512 == preHashAlgo)
+        {
+            pDigestOid = NIST_SHA512_OID;
+            digestOidLen = sizeof(NIST_SHA512_OID);
+        }
+        else if (ht_sha256 != preHashAlgo)
+        {
+            retval += UNITTEST_STATUS(15, ERR_INVALID_INPUT);
+            goto exit;
+        }
+    }
+#endif
+
     /* Set signer data */
     status = DIGI_CMS_addSigner (ctx, pCert, certLen,
                                 &key,
-                                NIST_SHA256_OID,
-                                sizeof(NIST_SHA256_OID),
+                                pDigestOid,
+                                digestOidLen,
                                 action,
                                 NULL);
     retval += UNITTEST_STATUS (15, status);
