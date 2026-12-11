@@ -3636,69 +3636,35 @@ DIGI_CMS_U_getSignerAlgorithmHashType(const ubyte  *pOID,
 {
     MSTATUS status = OK;
     sbyte4  cmpResult;
-
-    /* Skip? */
-    status = DIGI_MEMCMP (HASH_md5_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
+    ubyte4 i;
+    const struct
     {
-        *pHashAlg = ht_md5;
-        goto exit;
-    }
+        const ubyte *pOID;
+        ubyte4 oidLen;
+        ubyte4 hashAlg;
+    } algorithms[] = {
+        { HASH_md5_OID + 2, sizeof(HASH_md5_OID) - 2, ht_md5 },
+        { HASH_sha1_OID + 2, sizeof(HASH_sha1_OID) - 2, ht_sha1 },
+        { HASH_sha224_OID + 2, sizeof(HASH_sha224_OID) - 2, ht_sha224 },
+        { HASH_sha256_OID + 2, sizeof(HASH_sha256_OID) - 2, ht_sha256 },
+        { HASH_sha384_OID + 2, sizeof(HASH_sha384_OID) - 2, ht_sha384 },
+        { HASH_sha512_OID + 2, sizeof(HASH_sha512_OID) - 2, ht_sha512 },
+        { shake256_OID + 1, shake256_OID[0], ht_shake256 }
+    };
 
-    status = DIGI_MEMCMP (HASH_sha1_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
+    for (i = 0; i < sizeof(algorithms) / sizeof(algorithms[0]); i++)
     {
-        *pHashAlg = ht_sha1;
-        goto exit;
-    }
+        if (oidLen != algorithms[i].oidLen)
+            continue;
 
-    status = DIGI_MEMCMP (HASH_sha224_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_sha224;
-        goto exit;
-    }
-
-    status = DIGI_MEMCMP (HASH_sha256_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_sha256;
-        goto exit;
-    }
-
-    status = DIGI_MEMCMP (HASH_sha384_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_sha384;
-        goto exit;
-    }
-
-    status = DIGI_MEMCMP (HASH_sha512_OID + 2, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_sha512;
-        goto exit;
-    }
-
-    status = DIGI_MEMCMP (shake256_OID + 1, pOID, oidLen, &cmpResult);
-    if (OK != status)
-        goto exit;
-    if (0 == cmpResult)
-    {
-        *pHashAlg = ht_shake256;
-        goto exit;
+        status = DIGI_MEMCMP (algorithms[i].pOID, pOID, oidLen, &cmpResult);
+        if (OK != status)
+            goto exit;
+        if (0 == cmpResult)
+        {
+            *pHashAlg = algorithms[i].hashAlg;
+            goto exit;
+        }
     }
 
     /* Not found */
