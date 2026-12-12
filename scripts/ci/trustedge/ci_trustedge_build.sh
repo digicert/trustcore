@@ -109,6 +109,7 @@ function show_usage
     echo "  --msg-timestamp        - Enable timestamps in log messages."
     echo "  --persist-artifact     - Enable persisting artifact payload."
     echo "  --proxy                - Build with proxy support enabled."
+    echo "  --id-callback          - Enable ID callbacks in TrustEdge and NanoCert (rebuild libraries)."
     echo "  --websocket            - Build with MQTT over WebSocket (WS/WSS) transport support."
     echo "  --x32                  - Build for 32-bit platforms."
     echo "  --x64                  - Build for 64-bit platforms."
@@ -321,6 +322,10 @@ do
             ;;
         --proxy)
             PROXY_ARG=" --proxy"
+            ;;
+        --id-callback)
+            NANOCERT_BUILD_OPTIONS+=" --id-callback"
+            TRUSTEDGE_BUILD_OPTIONS+=" --id-callback"
             ;;
         --websocket)
             echo "-- Building with WebSocket transport support...";
