@@ -43,6 +43,7 @@ MSS_TEST_DIR/crypto_interface_rsa_test.c
 MSS_TEST_DIR/crypto_interface_rsa_unit_test.c
 MSS_TEST_DIR/crypto_interface_dh_test.c
 MSS_TEST_DIR/crypto_interface_qs_sig_test.c
+MSS_TEST_DIR/crypto_interface_qs_composite_test.c
 MSS_TEST_DIR/crypto_interface_qs_kem_test.c
 MSS_TEST_DIR/crypto_interface_dsa_test.c
 MSS_TEST_DIR/crypto_interface_sha1_test.c

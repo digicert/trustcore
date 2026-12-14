@@ -94,3 +94,22 @@ export LD_LIBRARY_PATH=lib/:$LD_LIBRARY_PATH
 
 ## Additional Notes
 - Replace placeholders (e.g., `${SSH_SERVER_CERT}`, `${SSH_SERVER_KEYBLOB}`, `${SSH_CLIENT_CA_CERT}`) with actual file paths from `keystore/` or set environment variables as shown above.
+
+## OpenSSH Sanity-Test Diagnostics
+
+Test 9 in `scripts/sanity_tests.sh` and the standalone
+`src/ssh/test/run_ssh_nanosshs_test.sh` runner print an `OpenSSH logs:` directory
+under `${TMPDIR:-/tmp}`. Each algorithm has a separate client log, including
+`client-HostKeyAlgorithms-ssh-ed25519.log` and
+`client-HostKeyAlgorithms-ecdsa-sha2-nistp256.log`.
+
+Failed client logs are also printed to the console. Failed runs retain all
+client logs, `server.log`, and `build.log`; successful runs remove them.
+Inspect and redact logs before sharing: debug output can include authentication
+data and other sensitive information.
+
+When the installed OpenSSH supports `mlkem768x25519-sha256`, both runners also
+explicitly test this hybrid KEX with Ed25519 and ECDSA P-256 host keys. These
+regression cases check shared-secret hashing interoperability independently of
+OpenSSH's default KEX preference. Older clients print a skip message for these
+two cases.

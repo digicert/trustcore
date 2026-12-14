@@ -44,6 +44,7 @@
 #include "../crypto/primeec.h"
 #include "../crypto/pubcrypto.h"
 #include "../crypto/sha1.h"
+#include "../crypto/sha3.h"
 #include "../ssh/ssh_str.h"
 #ifdef __ENABLE_DIGICERT_SSH_SERVER__
 #include "../ssh/ssh_utils.h"
@@ -597,7 +598,7 @@ SSH_HYBRID_calcHybridSignatureLength(MOC_ASYM(hwAccelDescr hwAccelCtx) Asymmetri
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pKey, FALSE, &sigLen);
+    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pKey, &sigLen);
     if (OK != status)
         goto exit;
 
@@ -631,6 +632,9 @@ SSH_HYBRID_buildHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey 
     ubyte *pAlgoName = NULL;
     ubyte4 algoNameLen;
     ubyte *pPtr;
+    ubyte *pSigLen;
+    ubyte preHashedMessage[SHAKE256_RESULT_SIZE];
+    ubyte4 preHashedMessageLen = 0;
 
     if ((NULL == pKey) || (NULL == pHash) || (NULL == ppSignature) || (NULL == pSignatureLength))
     {
@@ -660,7 +664,7 @@ SSH_HYBRID_buildHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey 
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pKey, FALSE, &sigLen);
+    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pKey, &sigLen);
     if (OK != status)
         goto exit;
 
@@ -684,18 +688,33 @@ SSH_HYBRID_buildHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey 
 
     pPtr += algoNameLen;
 
+    pSigLen = pPtr;
     BIGEND32(pPtr, sigLen);
     pPtr += 4;
 
-    status = CRYPTO_INTERFACE_QS_compositeSign(MOC_ASYM(hwAccelCtx) pKey, FALSE, RANDOM_rngFun, g_pRandomContext, pAlgoName, algoNameLen,
-                                               (ubyte *) pHash, hashLen, pPtr, sigLen, &sigLen);
+    status = CRYPTO_INTERFACE_QS_compositePreHashMessage(
+        MOC_ASYM(hwAccelCtx) pKey, pHash, hashLen,
+        preHashedMessage, sizeof(preHashedMessage), &preHashedMessageLen);
     if (OK != status)
         goto exit;
+
+    status = CRYPTO_INTERFACE_QS_compositeSign(
+        MOC_ASYM(hwAccelCtx) pKey, RANDOM_rngFun, g_pRandomContext,
+        NULL, 0,
+        preHashedMessage, preHashedMessageLen, pPtr, sigLen, &sigLen);
+    if (OK != status)
+        goto exit;
+
+    BIGEND32(pSigLen, sigLen);
+    sigBufLen = 4 + algoNameLen + 4 + sigLen;
+    BIGEND32(pSigBuf, sigBufLen);
 
     *ppSignature = pSigBuf; pSigBuf = NULL;
     *pSignatureLength = (sigBufLen + 4);
     
 exit:
+
+    (void) DIGI_MEMSET(preHashedMessage, 0, sizeof(preHashedMessage));
 
     if (NULL != pAlgoName)
         (void) DIGI_FREE((void **) &pAlgoName);
@@ -728,10 +747,13 @@ SSH_HYBRID_verifyHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey
     ubyte4 expSigLen = 0;
     ubyte4 index;
     ubyte4 vStatus = 1;
+    ubyte preHashedMessage[SHAKE256_RESULT_SIZE];
+    ubyte4 preHashedMessageLen = 0;
 
     sbyte4 exists = -1;
 
-    if (NULL == pPublicKey)
+    if (NULL == pPublicKey || NULL == hash || NULL == pSignature ||
+        NULL == pIsGoodSignature)
     {
         status = ERR_NULL_POINTER;
         goto exit;
@@ -763,18 +785,26 @@ SSH_HYBRID_verifyHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey
     /* get length of signature from payload */
     sigLen = DIGI_NTOHL(pSig->pString);
 
-    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pPublicKey, FALSE, &expSigLen);
+    status = CRYPTO_INTERFACE_QS_compositeGetSigLen(MOC_ASYM(hwAccelCtx) pPublicKey, &expSigLen);
     if (OK != status)
         goto exit;
 
-    if (sigLen != expSigLen)
+    if (sigLen > expSigLen)
     {
         status = ERR_SSH_MALFORMED_SIGNATURE;
         goto exit;        
     }
 
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(hwAccelCtx) pPublicKey, FALSE, pName->pString + 4, pName->stringLen - 4,
-                                                 (ubyte *) hash, hashLen, pSig->pString + 4, sigLen, &vStatus);
+    status = CRYPTO_INTERFACE_QS_compositePreHashMessage(
+        MOC_ASYM(hwAccelCtx) pPublicKey, hash, hashLen,
+        preHashedMessage, sizeof(preHashedMessage), &preHashedMessageLen);
+    if (OK != status)
+        goto exit;
+
+    status = CRYPTO_INTERFACE_QS_compositeVerify(
+        MOC_ASYM(hwAccelCtx) pPublicKey, NULL, 0,
+        preHashedMessage, preHashedMessageLen,
+        pSig->pString + 4, sigLen, &vStatus);
     if (OK != status)
         goto exit;
 
@@ -784,6 +814,8 @@ SSH_HYBRID_verifyHybridSignature(MOC_ASYM(hwAccelDescr hwAccelCtx) AsymmetricKey
         *pIsGoodSignature = 0;
 
 exit:
+
+    (void) DIGI_MEMSET(preHashedMessage, 0, sizeof(preHashedMessage));
     
     if (NULL != pName)
         SSH_STR_freeStringBuffer(&pName);

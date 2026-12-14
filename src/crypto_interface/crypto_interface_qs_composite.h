@@ -43,9 +43,8 @@ extern "C" {
  * @details  Gets the signature length for a composite signature.
  *
  * @param pKey          The composite key of type \c akt_hybrid.
- * @param addLenPrefix  If \c true, the quantum safe signature len 
- *                      is added as a prefix (required by SSL).
- * @param pSignatureLen Contents will be set to the resulting length in bytes.      
+ * @param pSignatureLen Contents will be set to the maximum encoded signature
+ *                      length in bytes; ECDSA signatures may be shorter.
  *
  * @return   \c OK (0) if successful, otherwise a negative number
  *           error code from merrors.h.
@@ -53,8 +52,43 @@ extern "C" {
 MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositeGetSigLen(
     MOC_ASYM(hwAccelDescr hwAccelCtx)
     AsymmetricKey *pKey,
-    byteBoolean addLenPrefix,
     ubyte4 *pSignatureLen
+);
+
+/**
+ * @brief    Computes the RFC 10073 pre-hash for a composite key.
+ *
+ * @details  The output length and hash algorithm are selected from the
+ *           composite key's algorithm identifiers.
+ *
+ * @param pKey                 The composite key of type \c akt_hybrid.
+ * @param pMessage             The message to be pre-hashed.
+ * @param messageLen           The message length in bytes.
+ * @param pPreHashedMessage    Buffer for the pre-hashed message.
+ * @param bufferSize           The length of the pre-hash buffer.
+ * @param pPreHashedMessageLen Contents will be set to the pre-hash length.
+ */
+MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositePreHashMessage(
+    MOC_ASYM(hwAccelDescr hwAccelCtx)
+    AsymmetricKey *pKey,
+    const ubyte *pMessage,
+    ubyte4 messageLen,
+    ubyte *pPreHashedMessage,
+    ubyte4 bufferSize,
+    ubyte4 *pPreHashedMessageLen
+);
+
+/**
+ * @brief Gets the RFC 10073 pre-hash algorithm for a composite key.
+ *
+ * @param pKey      The composite key of type \c akt_hybrid.
+ * @param pHashAlgo Receives the corresponding \c ht_* hash identifier.
+ *
+ * @return \c OK (0) if successful, otherwise an error code from merrors.h.
+ */
+MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositeGetPreHashAlgorithm(
+    AsymmetricKey *pKey,
+    ubyte4 *pHashAlgo
 );
 
 /**
@@ -63,17 +97,16 @@ MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositeGetSigLen(
  * @details  Computes a composite signature.
  *
  * @param pKey          The composite private key of type \c akt_hybrid.
- * @param addLenPrefix  If \c true, the quantum safe signature len 
- *                      is added as a prefix (required by SSL).
  * @param rngFun        Function pointer to a random number generation function.
  *                      Required for some composite signature definitions.
  *                  
  * @param rngArg        Input data or context into the random number generation function.
  *                      This must be a \c randomContext* type for RSA-PSS composite signatures.
- * @param pDomain       The domain (required by SSL and SSH).
- * @param domainLen     The length of the domain in bytes.
- * @param pMessage      The input message to be verified.
- * @param messageLen    The message length in bytes.
+ * @param pContext      RFC 10073 application context, or \c NULL when unavailable
+ *                      (then \c contextLen must be 0).
+ * @param contextLen    Application context length in bytes (maximum 255).
+ * @param pPreHashedMessage The RFC 10073 pre-hashed input.
+ * @param preHashedMessageLen The pre-hashed input length in bytes.
  * @param pSignature    Buffer to hold the resulting signature.
  * @param bufferSize    The length of the signature buffer in bytes.
  * @param pSignatureLen Contents will be set to the resulting signature length in bytes.      
@@ -84,13 +117,12 @@ MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositeGetSigLen(
 MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositeSign(
     MOC_ASYM(hwAccelDescr hwAccelCtx)
     AsymmetricKey *pKey,
-    byteBoolean addLenPrefix,
     RNGFun rngFun,
     void* rngArg,
-    ubyte *pDomain,
-    ubyte4 domainLen,
-    ubyte *pMessage,
-    ubyte4 messageLen,
+    const ubyte *pContext,
+    ubyte4 contextLen,
+    const ubyte *pPreHashedMessage,
+    ubyte4 preHashedMessageLen,
     ubyte *pSignature,
     ubyte4 bufferSize,
     ubyte4 *pSignatureLen
@@ -102,12 +134,11 @@ MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositeSign(
  * @details  Verifies a composite signature.
  *
  * @param pKey          The composite public key of type \c akt_hybrid.
- * @param addLenPrefix  If \c true, the quantum safe signature len 
- *                      is added as a prefix (required by SSL).
- * @param pDomain       The domain (required by SSL and SSH).
- * @param domainLen     The length of the domain in bytes.
- * @param pMessage      The input message to be verified.
- * @param messageLen    The messageLen in bytes.
+ * @param pContext      RFC 10073 application context, or \c NULL when unavailable
+ *                      (then \c contextLen must be 0).
+ * @param contextLen    Application context length in bytes (maximum 255).
+ * @param pPreHashedMessage The RFC 10073 pre-hashed input.
+ * @param preHashedMessageLen The pre-hashed input length in bytes.
  * @param pSignature    The signature to be verified.
  * @param signatureLen  The length of the signature in bytes.
  * @param pVerifyStatus Contents will be set to 0 for a valid signature
@@ -122,11 +153,10 @@ MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositeSign(
 MOC_EXTERN MSTATUS CRYPTO_INTERFACE_QS_compositeVerify(
     MOC_ASYM(hwAccelDescr hwAccelCtx)
     AsymmetricKey *pKey,
-    byteBoolean addLenPrefix,
-    ubyte *pDomain,
-    ubyte4 domainLen,
-    ubyte *pMessage,
-    ubyte4 messageLen,
+    const ubyte *pContext,
+    ubyte4 contextLen,
+    const ubyte *pPreHashedMessage,
+    ubyte4 preHashedMessageLen,
     ubyte *pSignature,
     ubyte4 signatureLen,
     ubyte4 *pVerifyStatus

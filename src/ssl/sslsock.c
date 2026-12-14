@@ -52,6 +52,7 @@
 #include "../crypto/sha1.h"
 #include "../crypto/sha256.h"
 #include "../crypto/sha512.h"
+#include "../crypto/sha3.h"
 #include "../crypto/rsa.h"
 #include "../crypto/dsa.h"
 #include "../crypto/primefld.h"
@@ -8673,28 +8674,27 @@ processCertificateVerifyHybrid(const ubyte* pMessage, ubyte4 messageLen,
                                vlong **ppVlongQueue)
 {
     MSTATUS status = OK;
+#ifdef __ENABLE_DIGICERT_TLS13__
+    ubyte preHashedMessage[SHAKE256_RESULT_SIZE];
+    ubyte4 preHashedMessageLen = 0;
+#endif
 
 #ifdef __ENABLE_DIGICERT_TLS13__
     ubyte4 verifyFailure = 0;
-    ubyte *pDomain = NULL;
-    ubyte4 domainLen = 0;
 
     if ((!pSSLSock->isDTLS && TLS13_MINORVERSION == pSSLSock->sslMinorVersion) ||
         (pSSLSock->isDTLS && DTLS13_MINORVERSION == pSSLSock->sslMinorVersion))
     {
-        ubyte4 qsAlg = 0;
-
-        status = CRYPTO_INTERFACE_QS_getAlg(key.pQsCtx, &qsAlg);
+        status = CRYPTO_INTERFACE_QS_compositePreHashMessage(
+            MOC_ASYM(pSSLSock->hwAccelCookie) &key, pMessage, messageLen,
+            preHashedMessage, sizeof(preHashedMessage), &preHashedMessageLen);
         if (OK != status)
             goto exit;
 
-        status = CRYPTO_getAlgoOIDAlloc(key.clAlg, qsAlg, &pDomain, &domainLen);
-        if (OK != status)
-            goto exit;
-
-        status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(pSSLSock->hwAccelCookie) &key, TRUE, pDomain, domainLen,
-                                                     (ubyte *) pMessage, messageLen,
-                                                     pSignature, signatureLen, &verifyFailure);
+        status = CRYPTO_INTERFACE_QS_compositeVerify(
+            MOC_ASYM(pSSLSock->hwAccelCookie) &key, NULL, 0,
+            preHashedMessage, preHashedMessageLen,
+            pSignature, signatureLen, &verifyFailure);
         if (OK != status)
             goto exit;
 
@@ -8709,12 +8709,7 @@ processCertificateVerifyHybrid(const ubyte* pMessage, ubyte4 messageLen,
     }
 
 exit:
-
-    if (NULL != pDomain)
-    {
-        (void) DIGI_MEMSET_FREE(&pDomain, domainLen);
-    }
-
+    (void) DIGI_MEMSET(preHashedMessage, 0, sizeof(preHashedMessage));
 #endif
 
     return status;
@@ -9535,8 +9530,11 @@ static MSTATUS SSLSOCK_fillCertificateVerifyHybrid(ubyte2 signAlgo, SSLSocket* p
     ubyte4              sizeofHandshakeHeader;
     MSTATUS             status;
     ubyte4              actualLen;
-    ubyte*              pDomain = NULL;
-    ubyte4              domainLen = 0;
+    const ubyte         *pPreHashedMessage = pHash;
+    ubyte4              preHashedMessageLen = hashLen;
+#ifdef __ENABLE_DIGICERT_TLS13__
+    ubyte               preHashedMessage[SHAKE256_RESULT_SIZE];
+#endif
 
     /* set the handshake part, not the length since we don't know it yet */
     pSHSH = pBuffer;
@@ -9571,19 +9569,27 @@ static MSTATUS SSLSOCK_fillCertificateVerifyHybrid(ubyte2 signAlgo, SSLSocket* p
     pParams += 2;  /* where to put the signature */
     actualLen -= 2;
 
+#ifdef __ENABLE_DIGICERT_TLS13__
+    if ((!pSSLSock->isDTLS && TLS13_MINORVERSION == pSSLSock->sslMinorVersion) ||
+        (pSSLSock->isDTLS && DTLS13_MINORVERSION == pSSLSock->sslMinorVersion))
+    {
+        if (OK > (status = CRYPTO_INTERFACE_QS_compositePreHashMessage(
+            MOC_ASYM(pSSLSock->hwAccelCookie) &key, pHash, hashLen,
+            preHashedMessage, sizeof(preHashedMessage), &preHashedMessageLen)))
+            goto exit;
+
+        pPreHashedMessage = preHashedMessage;
+    }
+#endif
+
     /* if this is a private key, we can do the signature ourselves */
     if (TRUE == key.pQsCtx->isPrivate)
     {
-        ubyte4 qsAlg = 0;
-
-        if (OK > (status = CRYPTO_INTERFACE_QS_getAlg(key.pQsCtx, &qsAlg)))
-            goto exit;
-
-        if (OK > (status = CRYPTO_getAlgoOIDAlloc(key.clAlg, qsAlg, &pDomain, &domainLen)))
-            goto exit;
-
-        if (OK > (status = CRYPTO_INTERFACE_QS_compositeSign(MOC_ASYM(pSSLSock->hwAccelCookie) &key, TRUE, pSSLSock->rngFun, pSSLSock->rngFunArg,
-                                                             pDomain, domainLen, (ubyte *) pHash, hashLen, pParams, actualLen, &actualLen)))
+        if (OK > (status = CRYPTO_INTERFACE_QS_compositeSign(
+            MOC_ASYM(pSSLSock->hwAccelCookie) &key, pSSLSock->rngFun,
+            pSSLSock->rngFunArg, NULL, 0,
+            pPreHashedMessage, preHashedMessageLen,
+            pParams, actualLen, &actualLen)))
             goto exit;
     }
     else /* a public key -> the private key was not provided so use the callback  */
@@ -9597,7 +9603,7 @@ static MSTATUS SSLSOCK_fillCertificateVerifyHybrid(ubyte2 signAlgo, SSLSocket* p
 
         /* callback API specify a fixed length, so the return value is
          used to indicate the length of the signature */
-        if (OK > (status = (MSTATUS) SSL_sslSettings()->funcPtrMutualAuthCertificateVerify(SSL_findConnectionInstance(pSSLSock), pHash, hashLen,
+        if (OK > (status = (MSTATUS) SSL_sslSettings()->funcPtrMutualAuthCertificateVerify(SSL_findConnectionInstance(pSSLSock), pPreHashedMessage, preHashedMessageLen,
                                                                                            pParams, actualLen)))
         {
             goto exit;
@@ -9635,12 +9641,9 @@ static MSTATUS SSLSOCK_fillCertificateVerifyHybrid(ubyte2 signAlgo, SSLSocket* p
     *pLength = (ubyte2) actualLen;
 
 exit:
-
-    if (NULL != pDomain)
-    {
-        (void) DIGI_MEMSET_FREE(&pDomain, domainLen);
-    }
-
+#ifdef __ENABLE_DIGICERT_TLS13__
+    (void) DIGI_MEMSET(preHashedMessage, 0, sizeof(preHashedMessage));
+#endif
     return status;
 }
 
@@ -15109,7 +15112,6 @@ processCertificateChainExtensions(
     }
 
 exit:
-
     return status;
 }
 

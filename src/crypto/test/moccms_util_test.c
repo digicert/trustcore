@@ -37,6 +37,7 @@
 #include "../../crypto/moccms.h"
 #include "../../crypto/moccms_util.h"
 #include "../../crypto/mocasym.h"
+#include "../../crypto/sha3.h"
 
 #include "../../harness/harness.h"
 
@@ -1126,5 +1127,93 @@ int moccms_util_test_isRootCertificateFail()
 
 exit:
     DIGI_FREE ((void**)&pRoot);
+    return retval;
+}
+
+/*----------------------------------------------------------------------*/
+
+int moccms_util_test_getSignerAlgorithmHashTypeLengths()
+{
+    const struct
+    {
+        const ubyte *pOID;
+        ubyte4 oidLen;
+        ubyte4 hashAlg;
+    } algorithms[] = {
+        { HASH_md5_OID + 2, sizeof(HASH_md5_OID) - 2, ht_md5 },
+        { HASH_sha1_OID + 2, sizeof(HASH_sha1_OID) - 2, ht_sha1 },
+        { HASH_sha224_OID + 2, sizeof(HASH_sha224_OID) - 2, ht_sha224 },
+        { HASH_sha256_OID + 2, sizeof(HASH_sha256_OID) - 2, ht_sha256 },
+        { HASH_sha384_OID + 2, sizeof(HASH_sha384_OID) - 2, ht_sha384 },
+        { HASH_sha512_OID + 2, sizeof(HASH_sha512_OID) - 2, ht_sha512 },
+        { shake256_OID + 1, shake256_OID[0], ht_shake256 }
+    };
+    ubyte oid[32] = {0};
+    ubyte4 i, hashAlg;
+    MSTATUS status;
+    int retval = 0;
+
+    for (i = 0; i < sizeof(algorithms) / sizeof(algorithms[0]); i++)
+    {
+        status = DIGI_MEMCPY(oid, algorithms[i].pOID, algorithms[i].oidLen);
+        retval += UNITTEST_STATUS(i, status);
+        oid[algorithms[i].oidLen] = 0;
+
+        hashAlg = 0;
+        status = DIGI_CMS_U_getSignerAlgorithmHashType(oid, algorithms[i].oidLen, &hashAlg);
+        retval += UNITTEST_INT(i, status, OK);
+        retval += UNITTEST_INT(i, hashAlg, algorithms[i].hashAlg);
+
+        hashAlg = 0;
+        status = DIGI_CMS_U_getSignerAlgorithmHashType(oid, algorithms[i].oidLen - 1, &hashAlg);
+        retval += UNITTEST_INT(i, status, ERR_PKCS7_UNSUPPORTED_DIGESTALGO);
+        retval += UNITTEST_INT(i, hashAlg, 0);
+
+        status = DIGI_CMS_U_getSignerAlgorithmHashType(oid, algorithms[i].oidLen + 1, &hashAlg);
+        retval += UNITTEST_INT(i, status, ERR_PKCS7_UNSUPPORTED_DIGESTALGO);
+        retval += UNITTEST_INT(i, hashAlg, 0);
+    }
+
+    status = DIGI_CMS_U_getSignerAlgorithmHashType(oid, 0, &hashAlg);
+    retval += UNITTEST_INT(10, status, ERR_PKCS7_UNSUPPORTED_DIGESTALGO);
+    retval += UNITTEST_INT(10, hashAlg, 0);
+
+    status = DIGI_CMS_U_getSignerAlgorithmHashType(oid, sizeof(oid), &hashAlg);
+    retval += UNITTEST_INT(11, status, ERR_PKCS7_UNSUPPORTED_DIGESTALGO);
+    retval += UNITTEST_INT(11, hashAlg, 0);
+
+    oid[0] ^= 0xff;
+    status = DIGI_CMS_U_getSignerAlgorithmHashType(oid, shake256_OID[0], &hashAlg);
+    retval += UNITTEST_INT(12, status, ERR_PKCS7_UNSUPPORTED_DIGESTALGO);
+    retval += UNITTEST_INT(12, hashAlg, 0);
+
+    return retval;
+}
+
+/*----------------------------------------------------------------------*/
+
+int moccms_util_test_getSignerAlgorithmHashTypeShake256()
+{
+    MSTATUS status;
+    int retval = 0;
+    ubyte4 hashAlg = 0;
+
+    status = DIGI_CMS_U_getSignerAlgorithmHashType(shake256_OID + 1,
+                                                  shake256_OID[0],
+                                                  &hashAlg);
+    retval += UNITTEST_STATUS(0, status);
+    retval += UNITTEST_INT(1, hashAlg, ht_shake256);
+
+#ifdef __ENABLE_DIGICERT_SHA3__
+    {
+        const BulkHashAlgo *pHashAlgo = NULL;
+
+        status = CRYPTO_getRSAHashAlgo(ht_shake256, &pHashAlgo);
+        retval += UNITTEST_STATUS(2, status);
+        if (OK == status)
+            retval += UNITTEST_INT(3, pHashAlgo->digestSize, SHAKE256_RESULT_SIZE);
+    }
+#endif
+
     return retval;
 }

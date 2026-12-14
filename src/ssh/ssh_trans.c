@@ -3381,6 +3381,10 @@ SSH_TRANS_sendClientKexHybridReply(sshContext *pContextSSH)
     if (OK != status)
         goto exit;
 
+    status = pContextSSH->pKeyExSuiteInfo->pHashHandshakeAlgo->pInitFunc(MOC_HASH(pContextSSH->hwAccelCookie) ssHashCtx);
+    if (OK != status)
+        goto exit;
+
     status = pContextSSH->pKeyExSuiteInfo->pHashHandshakeAlgo->pUpdateFunc(MOC_HASH(pContextSSH->hwAccelCookie) ssHashCtx,
                                                                            pQsSharedSecret, qsSharedSecretLen);
     if (OK != status)
@@ -4291,15 +4295,33 @@ makeKeyFromByteString(sshContext *pContextSSH, BulkCtx* pHashContext, ubyte *k, 
     ubyte*      pTempKeyBuffer = NULL;
     MSTATUS     status;
 
-    status = SSH_mpintByteStringFromByteString(k, kLen, 0, &stringK, (sbyte4 *)&stringLenK);
-    if (OK != status)
-        goto exit;
+    if (0 != pContextSSH->pKeyExSuiteInfo->qsKeyExHint)
+    {
+        /* Hybrid KEX uses a string, preserving leading zeros and high bits. */
+        stringLenK = 4 + kLen;
+    }
+    else
+    {
+        status = SSH_mpintByteStringFromByteString(k, kLen, 0, &stringK, (sbyte4 *)&stringLenK);
+        if (OK != status)
+            goto exit;
+    }
     DEBUG_RELABEL_MEMORY(stringK);
 
     if (OK > (status = CRYPTO_ALLOC(pContextSSH->hwAccelCookie, stringLenK, TRUE, &stringKClone)))
         goto exit;
 
-    DIGI_MEMCPY(stringKClone, stringK, stringLenK);
+    if (0 != pContextSSH->pKeyExSuiteInfo->qsKeyExHint)
+    {
+        BIGEND32(stringKClone, kLen);
+        status = DIGI_MEMCPY(stringKClone + 4, k, kLen);
+    }
+    else
+    {
+        status = DIGI_MEMCPY(stringKClone, stringK, stringLenK);
+    }
+    if (OK != status)
+        goto exit;
 
     if (NULL != stringK)
     {

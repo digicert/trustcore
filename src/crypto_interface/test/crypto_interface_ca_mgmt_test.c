@@ -37,6 +37,8 @@
 #include "../common/mstdlib.h"
 
 #include "../../crypto/pubcrypto.h"
+#include "../../crypto/pubcrypto_data.h"
+#include "../../crypto/tools/crypto_keygen.h"
 
 #include "../../asn1/parseasn1.h"
 #include "../../asn1/parsecert.h"
@@ -1506,6 +1508,102 @@ exit:
 #endif
 
 #ifdef __ENABLE_DIGICERT_PQC__
+static int test_hybrid_rsa_pss_cert_algorithm_identifiers()
+{
+    MSTATUS status = OK;
+    int retVal = 0;
+    KeyGenArgs keyArgs = {0};
+    AsymmetricKey key = {0};
+    randomContext *pRand = NULL;
+    ubyte *pCert = NULL;
+    ubyte4 certLen = 0;
+    ubyte compositeOid[MAX_PQC_OID_LEN] = {0};
+    CStream cs = {0};
+    MemFile mf = {0};
+    ASN1_ITEMPTR pRoot = NULL;
+    ASN1_ITEMPTR pCertSequence = NULL;
+    ASN1_ITEMPTR pTbs = NULL;
+    ASN1_ITEMPTR pTbsSigAlgo = NULL;
+    ASN1_ITEMPTR pCertSigAlgo = NULL;
+
+    keyArgs.gKeyType = akt_hybrid;
+    keyArgs.gKeySize = 2048;
+    keyArgs.gKeyIsPss = TRUE;
+    keyArgs.gQsAlg = cid_PQC_MLDSA_44;
+
+    status = RANDOM_acquireContext(&pRand);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    status = CRYPTO_initAsymmetricKey(&key);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    status = KEYGEN_generateKey(&keyArgs, NULL, &key, pRand);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    status = ASN1CERT_generateSelfSignedCertificate(MOC_ASYM(gpHwAccelCtx)
+        &key, &gCertNames, ht_none, NULL, RANDOM_rngFun, pRand, &pCert, &certLen);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    MF_attach(&mf, certLen, pCert);
+    CS_AttachMemFile(&cs, &mf);
+
+    status = ASN1_Parse(cs, &pRoot);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    pCertSequence = ASN1_FIRST_CHILD(pRoot);
+    pTbs = ASN1_FIRST_CHILD(pCertSequence);
+    status = ASN1_GetNthChild(pTbs, 3, &pTbsSigAlgo);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    status = ASN1_GetNthChild(pCertSequence, 2, &pCertSigAlgo);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    status = CRYPTO_getHybridAlgoOID(cid_RSA_2048_PSS, cid_PQC_MLDSA_44, compositeOid);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    status = ASN1_VerifyOID(ASN1_FIRST_CHILD(pCertSigAlgo), cs, compositeOid);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    status = ASN1_CompareItems(pTbsSigAlgo, cs, pCertSigAlgo, cs);
+    retVal += UNITTEST_STATUS(__MOC_LINE__, status);
+    if (retVal) goto exit;
+
+    if (NULL != ASN1_NEXT_SIBLING(ASN1_FIRST_CHILD(pCertSigAlgo)))
+    {
+        retVal += UNITTEST_STATUS(__MOC_LINE__, ERR_INVALID_INPUT);
+    }
+
+exit:
+
+    if (NULL != pRoot)
+    {
+        TREE_DeleteTreeItem((TreeItem *) pRoot);
+    }
+
+    if (NULL != pCert)
+    {
+        (void) DIGI_FREE((void **) &pCert);
+    }
+
+    if (NULL != pRand)
+    {
+        RANDOM_releaseContext(&pRand);
+    }
+
+    (void) CRYPTO_uninitAsymmetricKey(&key, NULL);
+
+    return retVal;
+}
+
 static int test_hybrid_certs(ubyte4 qsAlg, ubyte4 clAlg)
 {
     MSTATUS status;
@@ -1522,8 +1620,7 @@ static int test_hybrid_certs(ubyte4 qsAlg, ubyte4 clAlg)
     extensions.otherExts = NULL;
     extensions.otherExtCount = 0;
     extensions.isCA = TRUE;
-    extensions.keyUsage = 0x65; /*  key encipherment, digital signature,
-                                    certificate and CRL signing */
+    extensions.keyUsage = (1u << 0) | (1u << 5) | (1u << 6);
 
     status = CA_MGMT_generateCertificateHybrid(MOC_ASYM(gpHwAccelCtx) &retCert, clAlg, qsAlg, &gCertNames, &extensions, NULL);
     retVal += UNITTEST_STATUS(clAlg, status);
@@ -1604,6 +1701,8 @@ int crypto_interface_ca_mgmt_test_init()
 #ifdef __ENABLE_DIGICERT_CRYPTO_INTERFACE__
   errorCount += test_edwards_certs();
 #ifdef __ENABLE_DIGICERT_PQC__
+
+  errorCount += test_hybrid_rsa_pss_cert_algorithm_identifiers();
 
   errorCount += test_hybrid_certs(cid_PQC_MLDSA_44, cid_RSA_2048_PSS);
   errorCount += test_hybrid_certs(cid_PQC_MLDSA_44, cid_RSA_2048_PKCS15);

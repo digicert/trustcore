@@ -52,6 +52,7 @@
 #include "../crypto/sha1.h"
 #include "../crypto/sha256.h"
 #include "../crypto/sha512.h"
+#include "../crypto/sha3.h"
 #include "../crypto/ca_mgmt.h"
 #include "../harness/harness.h"
 #include "../asn1/oiddefs.h"
@@ -153,14 +154,15 @@ const ubyte *pqcName[] = {"mldsa_44", "mldsa_65", "mldsa_87",
                             "slhdsa_sha2_192s", "slhdsa_sha2_192f", "slhdsa_shake_192s", "slhdsa_shake_192f",
                             "slhdsa_sha2_256s", "slhdsa_sha2_256f", "slhdsa_shake_256s", "slhdsa_shake_256f" };
 
-/* Names match with order of composite OIDs with last byte 60 to 75 */
+/* Names match with order of composite OIDs with final arcs 37 to 54 */
 const ubyte *pqcHybridName[] = {"mldsa44_rsa2048_pss", "mldsa44_rsa2048_pkcs15", "mldsa44_ed25519", "mldsa44_ecdsa_p256",
                                 "mldsa65_rsa3072_pss", "mldsa65_rsa3072_pkcs15", "mldsa65_rsa4096_pss", "mldsa65_rsa4096_pkcs15",
                                 "mldsa65_ecdsa_p256", "mldsa65_ecdsa_p384", "not available", "mldsa65_ed25519",
-                                "mldsa87_ecdsa_p384", "not available", "mldsa87_ed448", "mldsa87_rsa4096_pss" };
+                                "mldsa87_ecdsa_p384", "not available", "mldsa87_ed448", "mldsa87_rsa3072_pss",
+                                "mldsa87_rsa4096_pss", "mldsa87_ecdsa_p521" };
 
-#define PQC_COMPOSITE_FIRST_OID_BYTE 60
-#define PQC_COMPOSITE_LAST_OID_BYTE 75
+#define PQC_COMPOSITE_FIRST_OID_BYTE 37
+#define PQC_COMPOSITE_LAST_OID_BYTE 54
 #endif
 #endif /* __ENABLE_DIGICERT_CERTIFICATE_PRINT__ */
 
@@ -453,6 +455,7 @@ static MSTATUS X509_getCertOIDHybrid(ASN1_ITEMPTR pAlgoId, CStream s, ubyte4 *pC
 
 {
     ASN1_ITEMPTR pOID = NULL;
+    ASN1_ITEMPTR pParams = NULL;
     MSTATUS status = OK;
     ubyte *pOidBuffer = NULL;
 
@@ -491,6 +494,12 @@ static MSTATUS X509_getCertOIDHybrid(ASN1_ITEMPTR pAlgoId, CStream s, ubyte4 *pC
     if (OK != status)
     {
         status = ERR_CERT_NOT_EXPECTED_OID; /* change back to general status as we're not yet certain this is a hybrid cert */
+    }
+    else
+    {
+        pParams = ASN1_NEXT_SIBLING(pOID);
+        if (NULL != pParams)
+            status = ERR_CERT_INVALID_STRUCT;
     }
 
 exit:
@@ -1479,8 +1488,8 @@ extern MSTATUS X509_extractHybridKey(MOC_ASYM(hwAccelDescr hwAccelCtx) ASN1_ITEM
     if (OK != status)
         goto exit;
 
-    /* then the public key is the content of the BIT string -- a point on the curve
-     encoded in the usual way followed by the QS point */
+    /* The BIT STRING contains ML-DSA public-key bytes followed by the
+       traditional public-key encoding, without additional framing. */
     pTemp = ASN1_NEXT_SIBLING( pAlgorithmIdentifier);
     if (!pTemp || UNIVERSAL != (pTemp->id & CLASS_MASK) || BITSTRING != pTemp->tag)
     {
@@ -1854,6 +1863,42 @@ X509_setKeyFromSubjectPublicKeyInfo(MOC_ASYM(hwAccelDescr hwAccelCtx)
         goto exit;
     }
 
+#ifdef __ENABLE_DIGICERT_PQC__
+    {
+        ubyte4 clAlgId = 0;
+        ubyte4 qsAlgId = 0;
+        ubyte2 keyUsage = 0;
+        ubyte2 allowedUsage = (1u << 0) | (1u << 1) | (1u << 5) | (1u << 6);
+        ubyte2 forbiddenUsage = (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7) | (1u << 8);
+        ASN1_ITEMPTR pKeyUsage = NULL;
+
+        status = X509_getCertOIDHybrid(ASN1_FIRST_CHILD(pSubjectKeyInfo), s, &clAlgId, &qsAlgId);
+        if (OK == status)
+        {
+            status = X509_getCertificateKeyUsage(pCertificate, s, &pKeyUsage);
+            if (OK != status)
+                goto exit;
+
+            if (NULL != pKeyUsage)
+            {
+                status = X509_getCertificateKeyUsageValue(pCertificate, s, &keyUsage);
+                if (OK > status)
+                    goto exit;
+
+                if (0 == (keyUsage & allowedUsage) || 0 != (keyUsage & forbiddenUsage))
+                {
+                    status = ERR_CERT_INVALID_CERT_POLICY;
+                    goto exit;
+                }
+            }
+        }
+        else if (ERR_CERT_NOT_EXPECTED_OID != status)
+        {
+            goto exit;
+        }
+    }
+#endif
+
 #ifndef __DISABLE_DIGICERT_RSA__
     status = X509_extractRSAKey(MOC_RSA(hwAccelCtx) pSubjectKeyInfo, s, pPubKey);
 #else
@@ -1893,6 +1938,7 @@ X509_setKeyFromSubjectPublicKeyInfo(MOC_ASYM(hwAccelDescr hwAccelCtx)
     {
         status = X509_extractQsKey( MOC_ASYM(hwAccelCtx) pSubjectKeyInfo, s, pPubKey);
     }
+
 #endif
 
 exit:
@@ -4596,12 +4642,13 @@ static MSTATUS X509_verifyHybridCertSignature( MOC_ASYM(hwAccelDescr hwAccelCtx)
     ASN1_ITEMPTR    pSequence = NULL;
     const ubyte*    pBuffer = 0;
     ubyte4          vStatus = 1;
-    ubyte*          pDomain = NULL;
-    ubyte4          domainLen = 0;
-    ubyte4          qsAlg = 0;
+    ubyte           preHashedMessage[SHAKE256_RESULT_SIZE];
+    ubyte4          preHashedMessageLen = 0;
  
-    if ( NULL == pCertificate || NULL == pKey)
+    if ( NULL == pCertificate || NULL == pKey || NULL == pComputedHash)
         return ERR_NULL_POINTER;
+    if (computedHashLen <= 0)
+        return ERR_INVALID_ARG;
 
     /* signature will be just a single item sequence and then a BITSTRING */
     if (OK > ( status = X509_getSignatureItem( pCertificate, cs, &pSequence)))
@@ -4615,7 +4662,7 @@ static MSTATUS X509_verifyHybridCertSignature( MOC_ASYM(hwAccelDescr hwAccelCtx)
         goto exit;
     }
 
-    if (0 == pSequence->length)
+    if (0 == pSequence->length || 0 != pSequence->data.m_unusedBits)
     {
         status = ERR_CERT_INVALID_STRUCT;
         goto exit;
@@ -4628,17 +4675,16 @@ static MSTATUS X509_verifyHybridCertSignature( MOC_ASYM(hwAccelDescr hwAccelCtx)
         goto exit;
     }
 
-    status = CRYPTO_INTERFACE_QS_getAlg(pKey->pQsCtx, &qsAlg);
+    status = CRYPTO_INTERFACE_QS_compositePreHashMessage(
+        MOC_ASYM(hwAccelCtx) pKey, pComputedHash, (ubyte4) computedHashLen,
+        preHashedMessage, sizeof(preHashedMessage), &preHashedMessageLen);
     if (OK != status)
         goto exit;
 
-    status = CRYPTO_getAlgoOIDAlloc(pKey->clAlg, qsAlg, &pDomain, &domainLen);
-    if (OK != status)
-        goto exit;
-
-    status = CRYPTO_INTERFACE_QS_compositeVerify(MOC_ASYM(hwAccelCtx) pKey, TRUE, pDomain, domainLen,
-                                                 (ubyte *) pComputedHash, computedHashLen,
-                                                 (ubyte *) pBuffer, pSequence->length, &vStatus);
+    status = CRYPTO_INTERFACE_QS_compositeVerify(
+        MOC_ASYM(hwAccelCtx) pKey, NULL, 0,
+        preHashedMessage, preHashedMessageLen,
+        (ubyte *) pBuffer, pSequence->length, &vStatus);
     if (OK != status)
         goto exit;
 
@@ -4649,14 +4695,11 @@ static MSTATUS X509_verifyHybridCertSignature( MOC_ASYM(hwAccelDescr hwAccelCtx)
 
 exit:
 
+    (void) DIGI_MEMSET(preHashedMessage, 0, sizeof(preHashedMessage));
+
     if (NULL != pBuffer)
     {
         CS_stopaccess( cs, pBuffer);
-    }
-
-    if (NULL != pDomain)
-    {
-        (void) DIGI_MEMSET_FREE(&pDomain, domainLen);
     }
 
     return status;
