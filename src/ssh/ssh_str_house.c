@@ -357,9 +357,9 @@ SSH_STR_HOUSE_initStringBuffers(void)
     INIT_SSH_STRING_BUFFER(&ssh_ecdsa_curve_p384, (sbyte *)"nistp384");
     INIT_SSH_STRING_BUFFER(&ssh_ecdsa_curve_p521, (sbyte *)"nistp521");
 #ifdef __ENABLE_DIGICERT_PQC__
-    INIT_SSH_STRING_BUFFER(&ssh_mldsa44_signature, (sbyte *)"ssh-mldsa44");
-    INIT_SSH_STRING_BUFFER(&ssh_mldsa65_signature, (sbyte *)"ssh-mldsa65");
-    INIT_SSH_STRING_BUFFER(&ssh_mldsa87_signature, (sbyte *)"ssh-mldsa87");
+    INIT_SSH_STRING_BUFFER(&ssh_mldsa44_signature, (sbyte *)"ssh-mldsa-44");
+    INIT_SSH_STRING_BUFFER(&ssh_mldsa65_signature, (sbyte *)"ssh-mldsa-65");
+    INIT_SSH_STRING_BUFFER(&ssh_mldsa87_signature, (sbyte *)"ssh-mldsa-87");
 #ifdef __ENABLE_DIGICERT_PRE_DRAFT_PQC__
     INIT_SSH_STRING_BUFFER(&ssh_cert_mldsa44_signature, (sbyte *)"x509v3-mldsa44");
     INIT_SSH_STRING_BUFFER(&ssh_cert_mldsa65_signature, (sbyte *)"x509v3-mldsa65");

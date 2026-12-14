@@ -54,7 +54,7 @@ verify_test_result()
                     grep -q admin <<< "$ascii_strings" && \
                     grep -q ssh-connection <<< "$ascii_strings" && \
                     grep -q publickey <<< "$ascii_strings" && \
-                    grep -q ssh-mldsa44 <<< "$ascii_strings" && \
+                    grep -q ssh-mldsa-44 <<< "$ascii_strings" && \
                     grep -q SSH_MSG_USERAUTH_PK_OK <<< "$block" && \
                     ! grep -q SSH_MSG_USERAUTH_FAILURE <<< "$block"; then
                     PASS=true

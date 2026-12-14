@@ -467,9 +467,9 @@ static PATCH_CONST SSH_hostKeySuiteInfo mHostKeySuites[] =
 #endif/* __ENABLE_DIGICERT_SSH_SERVER_CERT_AUTH__ */
 
 #ifdef __ENABLE_DIGICERT_PQC__
-    { (sbyte *)"ssh-mldsa44",                11, (sbyte *)"ssh-mldsa44",                11, CERT_STORE_AUTH_TYPE_QS,     0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED, SSH_TRANS_buildQsKey,   SSH_TRANS_buildQsSignature, NULL },
-    { (sbyte *)"ssh-mldsa65",                11, (sbyte *)"ssh-mldsa65",                11, CERT_STORE_AUTH_TYPE_QS,     0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED, SSH_TRANS_buildQsKey,   SSH_TRANS_buildQsSignature, NULL },
-    { (sbyte *)"ssh-mldsa87",                11, (sbyte *)"ssh-mldsa87",                11, CERT_STORE_AUTH_TYPE_QS,     0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED, SSH_TRANS_buildQsKey,   SSH_TRANS_buildQsSignature, NULL },
+    { (sbyte *)"ssh-mldsa-44",               12, (sbyte *)"ssh-mldsa-44",               12, CERT_STORE_AUTH_TYPE_QS,     0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED, SSH_TRANS_buildQsKey,   SSH_TRANS_buildQsSignature, NULL },
+    { (sbyte *)"ssh-mldsa-65",               12, (sbyte *)"ssh-mldsa-65",               12, CERT_STORE_AUTH_TYPE_QS,     0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED, SSH_TRANS_buildQsKey,   SSH_TRANS_buildQsSignature, NULL },
+    { (sbyte *)"ssh-mldsa-87",               12, (sbyte *)"ssh-mldsa-87",               12, CERT_STORE_AUTH_TYPE_QS,     0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED, SSH_TRANS_buildQsKey,   SSH_TRANS_buildQsSignature, NULL },
 #endif
 #ifdef __ENABLE_DIGICERT_PQC_COMPOSITE__
 #if (!defined(__DISABLE_DIGICERT_ECC_P256__) && !defined(__DISABLE_DIGICERT_SHA256__))
