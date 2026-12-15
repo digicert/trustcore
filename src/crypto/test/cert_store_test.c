@@ -890,7 +890,7 @@ static MSTATUS mtc_set_test_environment_variable(const sbyte *pName,
                                                 const sbyte *pValue)
 {
 #if defined(__RTOS_WIN32__)
-    sbyte assignment[48];
+    sbyte assignment[64];
     ubyte4 nameLength;
     ubyte4 valueLength = (NULL == pValue) ? 0 : DIGI_STRLEN(pValue);
 
@@ -1188,6 +1188,20 @@ int cert_store_test_mtc_landmark_mapping_file()
         retVal, exit);
     CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
     retVal += UNITTEST_INT(0, landmarkNumber, 42);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(serialVariable, (const sbyte *) "bad"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(
+            serialVariable, (const sbyte *) "123456789012345678901"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
     UNITTEST_STATUS_GOTO(0,
         mtc_set_test_environment_variable(serialVariable, NULL), retVal, exit);
 

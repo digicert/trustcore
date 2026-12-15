@@ -4849,7 +4849,9 @@ CERT_STORE_mtcReadLandmarkNumber(const SizedBuffer *pLeafCertificate,
 
     status = FMGMT_getEnvironmentVariableValue(variableName, value, sizeof(value));
 #ifndef __DISABLE_DIGICERT_FILE_SYSTEM_HELPER__
-    if (OK != status)
+    /* Platform getters report oversized values using different status codes. */
+    if ((OK != status) && (ERR_BUFFER_OVERFLOW != status) &&
+        (ERR_BUFFER_TOO_SMALL != status))
     {
         status = CERT_STORE_mtcReadLandmarkFileValue(
             variableName + MTC_LANDMARK_VAR_PREFIX_LEN, value, sizeof(value));
@@ -4861,9 +4863,9 @@ CERT_STORE_mtcReadLandmarkNumber(const SizedBuffer *pLeafCertificate,
     {
         /* always on stderr: otherwise the only symptom is that the standalone
          * certificate is served and the operator cannot tell why */
-        fprintf(stderr, "MTC: no valid landmark number for %s (status %d); set it "
-                "or list the serial in MTC_LANDMARK_FILE. The landmark-relative "
-                "certificate will not be selected.\n",
+        fprintf(stderr, "MTC: no valid landmark number for %s (status %d); correct it "
+                "or, if unset, list the serial in MTC_LANDMARK_FILE. The "
+                "landmark-relative certificate will not be selected.\n",
                 (const char *) variableName, (int) status);
         return;
     }

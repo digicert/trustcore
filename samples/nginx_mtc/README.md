@@ -275,7 +275,9 @@ mapping file and update that file before each reload:
 Each line is the serial in the same uppercase hexadecimal form, whitespace,
 then the decimal landmark number. The file is re-read every time a landmark
 certificate is loaded. A serial-specific `MTC_LANDMARK_<serial>` variable, if
-set, takes precedence over the file.
+successfully read or reported as oversized, takes precedence over the file.
+Invalid or oversized values leave the landmark unknown rather than falling back.
+Other environment-read errors trigger file lookup; their statuses vary by platform.
 
 The checked-in provider configuration activates the Digi and default providers.
 It is scoped to the test process; the integration scripts copy it to their
