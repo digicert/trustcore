@@ -52,9 +52,6 @@ No flag definitions are required to use this file's functions.
 #if defined(__ENABLE_DIGICERT_MINIMAL_CA__) || defined(__ENABLE_DIGICERT_MTC__)
 #include "../common/mfmgmt.h"
 #endif
-#if defined(__ENABLE_DIGICERT_MTC__)
-#include <stdio.h>
-#endif
 #include "../crypto/rsa.h"
 #if (defined(__ENABLE_DIGICERT_DSA__))
 #include "../crypto/dsa.h"
@@ -4860,15 +4857,7 @@ CERT_STORE_mtcReadLandmarkNumber(const SizedBuffer *pLeafCertificate,
     if (OK == status)
         status = CERT_STORE_mtcParseLandmarkNumber(value, &landmarkNumber);
     if (OK != status)
-    {
-        /* always on stderr: otherwise the only symptom is that the standalone
-         * certificate is served and the operator cannot tell why */
-        fprintf(stderr, "MTC: no valid landmark number for %s (status %d); correct it "
-                "or, if unset, list the serial in MTC_LANDMARK_FILE. The "
-                "landmark-relative certificate will not be selected.\n",
-                (const char *) variableName, (int) status);
         return;
-    }
 
     *pRetLandmarkNumber = landmarkNumber;
 }

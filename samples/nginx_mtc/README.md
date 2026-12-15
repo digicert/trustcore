@@ -258,9 +258,7 @@ The environment name uses uppercase hexadecimal, two digits per serial value
 byte, with no prefix or separators; the value is canonical decimal. Set the
 number from the certificate's `trust_anchor_id` property or the CA's landmark
 sequence. A missing, zero, or invalid value does not stop loading: the
-landmark remains unknown and is not selected, and the connector writes one
-`MTC: no valid landmark number for MTC_LANDMARK_<serial>` line to stderr
-(the NGINX error log at startup).
+landmark remains unknown and is not selected.
 
 A running NGINX cannot receive new environment variables, so a renewed
 landmark certificate (new serial) loaded by `nginx -s reload` would stay
