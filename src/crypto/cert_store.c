@@ -49,8 +49,11 @@ No flag definitions are required to use this file's functions.
 #include "../common/absstream.h"
 #include "../common/memfile.h"
 #include "../common/sizedbuffer.h"
-#if defined(__ENABLE_DIGICERT_MINIMAL_CA__)
+#if defined(__ENABLE_DIGICERT_MINIMAL_CA__) || defined(__ENABLE_DIGICERT_MTC__)
 #include "../common/mfmgmt.h"
+#endif
+#if defined(__ENABLE_DIGICERT_MTC__)
+#include <stdio.h>
 #endif
 #include "../crypto/rsa.h"
 #if (defined(__ENABLE_DIGICERT_DSA__))
@@ -103,6 +106,16 @@ No flag definitions are required to use this file's functions.
 
 /*------------------------------------------------------------------*/
 
+#if defined(__ENABLE_DIGICERT_MTC__)
+typedef union CertificatePropertyList
+{
+    struct
+    {
+        ubyte8 landmarkNumber; /* zero means unknown */
+    } mtc;
+} CertificatePropertyList;
+#endif
+
 /**
  * @dont_show
  * @internal
@@ -118,9 +131,19 @@ typedef struct identityPair
     ubyte4                      certAlgoId;
     ubyte4                      signAlgoId[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE];
     ubyte2                      certKeyUsage[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE];  /* key usage for certificate */
+#if defined(__ENABLE_DIGICERT_MTC__)
+    CertificatePropertyList     certificateProperties[CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE];
+#endif
     extendedData                extData;
     struct identityPair*        pNextIdentityKeyPair;
 } identityPair;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+static void CERT_STORE_mtcReadLandmarkNumber(
+    const SizedBuffer *pLeafCertificate, ubyte8 *pRetLandmarkNumber);
+static void CERT_STORE_mtcSetLandmarkNumber(
+    identityPair *pIdentity, ubyte4 certIndex, const SizedBuffer *pLeafCertificate);
+#endif
 
 /**
  * @dont_show
@@ -2724,6 +2747,14 @@ MOC_EXTERN MSTATUS CERT_STORE_addGenericIdentity (
             DIGI_MEMCPY(pNewIdentity->certificates[certIndex][i].data, certificates[i].data, certificates[i].length);
         }
         pNewIdentity->numCertificate[certIndex] = numCertificate;
+
+    #if defined(__ENABLE_DIGICERT_MTC__)
+        if (CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certIndex)
+        {
+            CERT_STORE_mtcSetLandmarkNumber(
+            pNewIdentity, certIndex, &pNewIdentity->certificates[certIndex][0]);
+        }
+    #endif
     }
 
     if (NULL != pKeyBlob)
@@ -3314,6 +3345,14 @@ CERT_STORE_addIdentityWithMultiCertificateChain(
             DIGI_MEMCPY(pNewIdentity->certificates[certIndex][i].data, certificates[i].data, certificates[i].length);
         }
         pNewIdentity->numCertificate[certIndex] = numCertificate;
+
+    #if defined(__ENABLE_DIGICERT_MTC__)
+        if (CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certIndex)
+        {
+            CERT_STORE_mtcSetLandmarkNumber(
+            pNewIdentity, certIndex, &pNewIdentity->certificates[certIndex][0]);
+        }
+    #endif
     }
 
     if (NULL != pKeyBlob)
@@ -4516,12 +4555,46 @@ exit:
     return status;
 }
 
-/* Extracts the log number from a leaf's serialNumber, where
- * serialNumber = (log_number << 48) | index (Section 6.2,
- * draft-ietf-plants-merkle-tree-certs). Used to test whether a requested
- * landmarkGroups/landmarks trust anchor ID's log component matches. */
+/* Converts the DER serial value bytes to a ubyte8, ignoring leading zero
+ * padding and rejecting values that do not fit. */
 static MSTATUS
-CERT_STORE_getMtcLeafLogNumber(const SizedBuffer *pLeafCert, ubyte4 *pRetLogNumber)
+CERT_STORE_mtcParseSerialValue(const ubyte *pSerialBytes,
+                              ubyte4 serialLen,
+                              ubyte8 *pRetSerialNumber)
+{
+    ubyte8 serialValue = 0;
+    ubyte4 byteIndex;
+
+    if ((NULL == pSerialBytes) || (NULL == pRetSerialNumber))
+        return ERR_NULL_POINTER;
+
+    *pRetSerialNumber = 0;
+    if (0 == serialLen)
+    {
+        return ERR_CERT_INVALID_STRUCT;
+    }
+
+    /* strip a DER sign-extension pad byte, if present */
+    while ((serialLen > 1) && (0 == *pSerialBytes))
+    {
+        pSerialBytes++;
+        serialLen--;
+    }
+
+    if (serialLen > 8)
+        return ERR_CERT_INVALID_STRUCT;
+
+    for (byteIndex = 0; byteIndex < serialLen; byteIndex++)
+        serialValue = (serialValue << 8) | pSerialBytes[byteIndex];
+
+    *pRetSerialNumber = serialValue;
+    return OK;
+}
+
+/* Extracts the leaf certificate serial number and converts it to a ubyte8. */
+static MSTATUS
+CERT_STORE_getMtcLeafSerialNumber(const SizedBuffer *pLeafCert,
+                                 ubyte8 *pRetSerialNumber)
 {
     MSTATUS      status;
     MemFile      mf;
@@ -4530,64 +4603,288 @@ CERT_STORE_getMtcLeafLogNumber(const SizedBuffer *pLeafCert, ubyte4 *pRetLogNumb
     ASN1_ITEMPTR pIssuer;
     ASN1_ITEMPTR pSerialNumber;
     const ubyte* pSerialStart = NULL;
-    const ubyte* pSerialBytes;
-    ubyte4       serialLen;
-    ubyte8       serialValue = 0;
-    ubyte4       i;
 
-    *pRetLogNumber = 0;
+    if ((NULL == pLeafCert) || (NULL == pRetSerialNumber))
+        return ERR_NULL_POINTER;
 
+    *pRetSerialNumber = 0;
     MF_attach(&mf, pLeafCert->length, pLeafCert->data);
     CS_AttachMemFile(&cs, &mf);
 
     if (OK > (status = X509_parseCertificate(cs, &pCertRoot)))
-    {
         goto exit;
-    }
 
     if (OK > (status = X509_getCertificateIssuerSerialNumber(
                   ASN1_FIRST_CHILD(pCertRoot), &pIssuer, &pSerialNumber)))
+        goto exit;
+
+    if (0 == pSerialNumber->length)
     {
+        status = ERR_CERT_INVALID_STRUCT;
         goto exit;
     }
 
-    pSerialStart = (const ubyte *) CS_memaccess(cs, pSerialNumber->dataOffset, (sbyte4) pSerialNumber->length);
+    pSerialStart = (const ubyte *) CS_memaccess(
+        cs, pSerialNumber->dataOffset, (sbyte4) pSerialNumber->length);
     if (NULL == pSerialStart)
     {
         status = ERR_MEM_;
         goto exit;
     }
 
-    pSerialBytes = pSerialStart;
-    serialLen = pSerialNumber->length;
-
-    /* strip a DER sign-extension pad byte, if present */
-    while (serialLen > 1 && 0 == *pSerialBytes) { pSerialBytes++; serialLen--; }
-
-    if (serialLen > 8)
-    {
-        status = ERR_CERT_INVALID_STRUCT;
-        goto exit;
-    }
-
-    for (i = 0; i < serialLen; i++)
-        serialValue = (serialValue << 8) | pSerialBytes[i];
-
-    *pRetLogNumber = (ubyte4) (serialValue >> 48);
-    status = OK;
+    status = CERT_STORE_mtcParseSerialValue(
+        pSerialStart, pSerialNumber->length, pRetSerialNumber);
 
 exit:
     if (NULL != pSerialStart)
-    {
         CS_stopaccess(cs, pSerialStart);
-    }
-
     if (NULL != pCertRoot)
-    {
         TREE_DeleteTreeItem((TreeItem *) pCertRoot);
+    return status;
+}
+
+/* Extracts the log number from a leaf's serialNumber, where
+ * serialNumber = (log_number << 48) | index (Section 6.2,
+ * draft-ietf-plants-merkle-tree-certs). Used to test whether a requested
+ * landmarkGroups/landmarks trust anchor ID's log component matches. */
+static MSTATUS
+CERT_STORE_getMtcLeafLogNumber(const SizedBuffer *pLeafCert, ubyte4 *pRetLogNumber)
+{
+    MSTATUS status;
+    ubyte8 serialNumber = 0;
+
+    if (NULL == pRetLogNumber)
+        return ERR_NULL_POINTER;
+
+    *pRetLogNumber = 0;
+    status = CERT_STORE_getMtcLeafSerialNumber(pLeafCert, &serialNumber);
+    if (OK == status)
+        *pRetLogNumber = (ubyte4) (serialNumber >> 48);
+    return status;
+}
+
+/* Not "LD_": that prefix belongs to the dynamic linker and sudo strips it. */
+#define MTC_LANDMARK_VAR_PREFIX     "MTC_LANDMARK_"
+#define MTC_LANDMARK_VAR_PREFIX_LEN (sizeof(MTC_LANDMARK_VAR_PREFIX) - 1)
+/* prefix + 16 hex digits + terminator */
+#define MTC_LANDMARK_VAR_NAME_SIZE  (MTC_LANDMARK_VAR_PREFIX_LEN + 17)
+
+/* Formats a serial as MTC_LANDMARK_ followed by uppercase hex, two digits
+ * per byte. */
+static MSTATUS
+CERT_STORE_mtcFormatSerialVariableName(ubyte8 serialNumber,
+                                       sbyte *pVariableName,
+                                       ubyte4 variableNameLength)
+{
+    static const sbyte hexDigits[] = "0123456789ABCDEF";
+    ubyte8 remainingSerial = serialNumber;
+    ubyte4 serialByteCount = 1;
+    ubyte4 byteIndex;
+
+    if (NULL == pVariableName)
+        return ERR_NULL_POINTER;
+    if (0 == serialNumber)
+        return ERR_INVALID_ARG;
+
+    while (remainingSerial > 0xff)
+    {
+        remainingSerial >>= 8;
+        serialByteCount++;
     }
 
+    if (variableNameLength < (MTC_LANDMARK_VAR_PREFIX_LEN + 1 + (2 * serialByteCount)))
+        return ERR_BUFFER_TOO_SMALL;
+
+    DIGI_MEMCPY(pVariableName, MTC_LANDMARK_VAR_PREFIX, MTC_LANDMARK_VAR_PREFIX_LEN);
+    pVariableName += MTC_LANDMARK_VAR_PREFIX_LEN;
+    for (byteIndex = 0; byteIndex < serialByteCount; byteIndex++)
+    {
+        ubyte4 shift = 8 * (serialByteCount - byteIndex - 1);
+        ubyte valueByte = (ubyte) (serialNumber >> shift);
+        pVariableName[2 * byteIndex] = hexDigits[(valueByte >> 4) & 0x0f];
+        pVariableName[(2 * byteIndex) + 1] = hexDigits[valueByte & 0x0f];
+    }
+    pVariableName[2 * serialByteCount] = 0;
+    return OK;
+}
+
+/* Parses a positive, canonical decimal landmark number into a ubyte8. */
+static MSTATUS
+CERT_STORE_mtcParseLandmarkNumber(const sbyte *pValue,
+                                  ubyte8 *pRetLandmarkNumber)
+{
+    const ubyte8 maxValue = (ubyte8) ~((ubyte8) 0);
+    ubyte4 valueLength;
+    ubyte4 charIndex;
+    ubyte8 landmarkNumber = 0;
+
+    if ((NULL == pValue) || (NULL == pRetLandmarkNumber))
+        return ERR_NULL_POINTER;
+
+    *pRetLandmarkNumber = 0;
+    valueLength = DIGI_STRLEN(pValue);
+    if ((0 == valueLength) || ('0' == pValue[0]))
+        return ERR_INVALID_ARG;
+
+    for (charIndex = 0; charIndex < valueLength; charIndex++)
+    {
+        ubyte digit;
+
+        if ((pValue[charIndex] < '0') || (pValue[charIndex] > '9'))
+            return ERR_INVALID_ARG;
+        digit = (ubyte) (pValue[charIndex] - '0');
+        if (landmarkNumber > ((maxValue - digit) / 10))
+            return ERR_INVALID_ARG;
+        landmarkNumber = (landmarkNumber * 10) + digit;
+    }
+
+    *pRetLandmarkNumber = landmarkNumber;
+    return OK;
+}
+
+#ifndef __DISABLE_DIGICERT_FILE_SYSTEM_HELPER__
+/* Looks the serial up in the file named by MTC_LANDMARK_FILE, whose lines are
+ * "<SERIALHEX> <landmark number>". The file is read on every call, so a
+ * process that reloads its certificates (nginx reload) sees new entries
+ * without needing a new environment. Copies the number text to pValue. */
+static MSTATUS
+CERT_STORE_mtcReadLandmarkFileValue(const sbyte *pSerialHex,
+                                    sbyte *pValue, ubyte4 valueLength)
+{
+    MSTATUS status;
+    sbyte *pPath = NULL;
+    ubyte *pFile = NULL;
+    ubyte4 fileLength = 0;
+    ubyte4 serialHexLength = DIGI_STRLEN(pSerialHex);
+    ubyte4 offset = 0;
+
+    status = FMGMT_getEnvironmentVariableValueAlloc(
+        (const sbyte *) "MTC_LANDMARK_FILE", &pPath);
+    if (OK != status)
+        return status;
+
+    /* shortcut: whole file read per certificate load, switch to line-by-line
+     * reads if mapping files ever grow beyond a few hundred entries */
+    status = DIGICERT_readFile((const char *) pPath, &pFile, &fileLength);
+    if (OK != status)
+        goto exit;
+
+    status = ERR_NOT_FOUND;
+    while (offset < fileLength)
+    {
+        ubyte4 lineEnd = offset;
+        ubyte4 valueStart;
+        sbyte4 cmpResult = -1;
+
+        while ((lineEnd < fileLength) && ('\n' != pFile[lineEnd]))
+            lineEnd++;
+
+        valueStart = offset + serialHexLength;
+        if ((valueStart < lineEnd) &&
+            ((' ' == pFile[valueStart]) || ('\t' == pFile[valueStart])) &&
+            (OK == DIGI_MEMCMP(pFile + offset, (const ubyte *) pSerialHex,
+                               serialHexLength, &cmpResult)) &&
+            (0 == cmpResult))
+        {
+            ubyte4 valueEnd;
+
+            while ((valueStart < lineEnd) &&
+                   ((' ' == pFile[valueStart]) || ('\t' == pFile[valueStart])))
+                valueStart++;
+            valueEnd = lineEnd;
+            while ((valueEnd > valueStart) &&
+                   ((' ' == pFile[valueEnd - 1]) || ('\t' == pFile[valueEnd - 1]) ||
+                    ('\r' == pFile[valueEnd - 1])))
+                valueEnd--;
+
+            if ((valueEnd - valueStart) >= valueLength)
+            {
+                status = ERR_BUFFER_OVERFLOW;
+            }
+            else
+            {
+                DIGI_MEMCPY(pValue, pFile + valueStart, valueEnd - valueStart);
+                pValue[valueEnd - valueStart] = 0;
+                status = OK;
+            }
+            break;
+        }
+
+        offset = lineEnd + 1;
+    }
+
+exit:
+    if (NULL != pFile)
+        DIGICERT_freeReadFile(&pFile);
+    DIGI_FREE((void **) &pPath);
     return status;
+}
+#endif /* __DISABLE_DIGICERT_FILE_SYSTEM_HELPER__ */
+
+/* Reads the landmark number for this leaf: the serial-specific environment
+ * variable first, then the MTC_LANDMARK_FILE mapping. Leaves the result zero
+ * if the serial or landmark number cannot be read or parsed. */
+static void
+CERT_STORE_mtcReadLandmarkNumber(const SizedBuffer *pLeafCertificate,
+                                 ubyte8 *pRetLandmarkNumber)
+{
+    MSTATUS status;
+    ubyte8 serialNumber = 0;
+    ubyte8 landmarkNumber = 0;
+    sbyte variableName[MTC_LANDMARK_VAR_NAME_SIZE] = { 0 };
+    sbyte value[21] = { 0 };
+
+    if (NULL == pRetLandmarkNumber)
+        return;
+    *pRetLandmarkNumber = 0;
+
+    status = CERT_STORE_getMtcLeafSerialNumber(pLeafCertificate, &serialNumber);
+    if ((OK != status) || ((serialNumber >> 48) == 0) ||
+        ((serialNumber >> 48) > 65535) ||
+        (OK != CERT_STORE_mtcFormatSerialVariableName(
+                   serialNumber, variableName, sizeof(variableName))))
+    {
+        return;
+    }
+
+    status = FMGMT_getEnvironmentVariableValue(variableName, value, sizeof(value));
+#ifndef __DISABLE_DIGICERT_FILE_SYSTEM_HELPER__
+    if (OK != status)
+    {
+        status = CERT_STORE_mtcReadLandmarkFileValue(
+            variableName + MTC_LANDMARK_VAR_PREFIX_LEN, value, sizeof(value));
+    }
+#endif
+    if (OK == status)
+        status = CERT_STORE_mtcParseLandmarkNumber(value, &landmarkNumber);
+    if (OK != status)
+    {
+        /* always on stderr: otherwise the only symptom is that the standalone
+         * certificate is served and the operator cannot tell why */
+        fprintf(stderr, "MTC: no valid landmark number for %s (status %d); set it "
+                "or list the serial in MTC_LANDMARK_FILE. The landmark-relative "
+                "certificate will not be selected.\n",
+                (const char *) variableName, (int) status);
+        return;
+    }
+
+    *pRetLandmarkNumber = landmarkNumber;
+}
+
+/* Resets and populates landmark metadata for this identity's landmark slot. */
+static void
+CERT_STORE_mtcSetLandmarkNumber(identityPair *pIdentity,
+                                ubyte4 certIndex,
+                                const SizedBuffer *pLeafCertificate)
+{
+    if ((NULL == pIdentity) ||
+        (CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK != certIndex))
+        return;
+
+    pIdentity->certificateProperties[certIndex].mtc.landmarkNumber = 0;
+    CERT_STORE_mtcReadLandmarkNumber(
+        pLeafCertificate,
+        &pIdentity->certificateProperties[certIndex].mtc.landmarkNumber);
 }
 
 /* Removes one base-128-encoded OID component (X.690 8.19.2) from the front
@@ -4601,13 +4898,17 @@ CERT_STORE_decodeOidComponent(const ubyte **ppData, ubyte4 *pLen, ubyte8 *pRetVa
     ubyte4 len = *pLen;
     ubyte4 consumed = 0;
     ubyte8 value = 0;
+    const ubyte8 maxValue = (ubyte8)~(ubyte8)0;
 
-    if (0 == len)
+    if ((0 == len) || (0x80 == p[0]))
         return ERR_CERT_INVALID_STRUCT;
 
     while (TRUE)
     {
         if (consumed >= len)
+            return ERR_CERT_INVALID_STRUCT;
+
+        if (value > (maxValue >> 7))
             return ERR_CERT_INVALID_STRUCT;
 
         value = (value << 7) | (ubyte8) (p[consumed] & 0x7f);
@@ -4624,27 +4925,33 @@ CERT_STORE_decodeOidComponent(const ubyte **ppData, ubyte4 *pLen, ubyte8 *pRetVa
 }
 
 /* Determines whether a requested trust anchor ID (as sent in a TLS
- * trust_anchors extension) "contains" the trust anchor ID of a given MTC
- * cert-type slot, per Section 8 of draft-ietf-plants-merkle-tree-certs and
- * Section 5.3.1 of draft-ietf-tls-trust-anchor-ids:
- *   - a bare CA ID (no suffix) only contains the standalone slot
- *   - a landmarkGroups(2) group ID (caID.2.N...) contains both the
- *     standalone slot and any landmark-relative slot from log N
- *   - a landmarks(1) ID (caID.1.N...) contains only a landmark-relative
- *     slot from log N (used by the recovery mechanism)
- * This store does not track individual landmark numbers, so any
- * landmark-relative slot from a matching log is treated as contained,
- * regardless of the requested ID's landmark component. */
+ * trust_anchors extension) matches a given MTC certificate slot, per
+ * Section 8 of draft-ietf-plants-merkle-tree-certs and Section 5.3.1 of
+ * draft-ietf-tls-trust-anchor-ids:
+ *   - A bare CA ID (no suffix) matches only a standalone certificate.
+ *   - A landmarkGroups(2) ID (caID.2.N.L) matches a standalone certificate
+ *     or a landmark-relative certificate from log N whose landmark number
+ *     is less than or equal to L.
+ *   - A landmarks(1) ID (caID.1.N.L) matches only a landmark-relative
+ *     certificate from log N whose landmark number equals L. This ID can
+ *     be used by the recovery mechanism.
+ *
+ * The requested ID must start with the leaf's CA ID. A landmark-relative
+ * certificate with an unknown landmark number (zero) does not match.
+ * Unrecognized or malformed suffixes do not match. This function checks
+ * selection metadata; it does not validate the certificate or its proof. */
 static MSTATUS
 CERT_STORE_mtcCaIdMatchesType(const ubyte *pRequestedId, ubyte4 requestedIdLen,
                               const ubyte *pLeafCaId, ubyte4 leafCaIdLen,
                               ubyte4 certType, ubyte4 leafLogNumber,
+                              ubyte8 leafLandmarkNumber,
                               intBoolean *pRetMatch)
 {
     const ubyte *pSuffix;
     ubyte4 suffixLen;
     ubyte8 arc = 0;
     ubyte8 logNum = 0;
+    ubyte8 landmarkNum = 0;
     sbyte4 cmpResult;
 
     *pRetMatch = FALSE;
@@ -4665,36 +4972,33 @@ CERT_STORE_mtcCaIdMatchesType(const ubyte *pRequestedId, ubyte4 requestedIdLen,
         return OK;
     }
 
-    if (OK != CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &arc))
+    if ((OK != CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &arc)) ||
+        (OK != CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &logNum)) ||
+        (OK != CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &landmarkNum)) ||
+        (0 != suffixLen))
     {
-        return OK; /* not a recognized MTC trust anchor ID suffix */
+        return OK;
     }
 
     if (2 == arc)
     {
-        /* a landmarkGroups(2) group ID always contains the standalone slot,
-         * regardless of its log/landmark components */
         if (CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE == certType)
         {
             *pRetMatch = TRUE;
-            return OK;
         }
-
-        if ((CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certType) &&
-            (OK == CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &logNum)))
+        else if ((CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certType) &&
+                 (0 != leafLandmarkNumber))
         {
-            *pRetMatch = ((ubyte4) logNum == leafLogNumber);
+            *pRetMatch = (logNum == (ubyte8) leafLogNumber) &&
+                         (leafLandmarkNumber <= landmarkNum);
         }
     }
-    else if (1 == arc)
+    else if ((1 == arc) &&
+             (CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certType) &&
+             (0 != leafLandmarkNumber))
     {
-        /* a specific landmark ID only contains a landmark-relative slot
-         * from the matching log */
-        if ((CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certType) &&
-            (OK == CERT_STORE_decodeOidComponent(&pSuffix, &suffixLen, &logNum)))
-        {
-            *pRetMatch = ((ubyte4) logNum == leafLogNumber);
-        }
+        *pRetMatch = (logNum == (ubyte8) leafLogNumber) &&
+                     (landmarkNum == leafLandmarkNumber);
     }
 
     return OK;
@@ -4793,18 +5097,22 @@ CERT_STORE_findIdentityByMtcCaId(const certStorePtr pCertStore,
                     {
                         intBoolean idMatches = FALSE;
                         ubyte4 leafLogNumber = 0;
+                        ubyte8 leafLandmarkNumber = 0;
 
                         if (CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == type)
                         {
-                            /* only needed to check a landmarkGroups/landmarks
-                             * suffix's log component below */
-                            (void) CERT_STORE_getMtcLeafLogNumber(
-                                &pCurrent->certificates[type][0], &leafLogNumber);
+                            if (OK != CERT_STORE_getMtcLeafLogNumber(
+                                          &pCurrent->certificates[type][0], &leafLogNumber))
+                            {
+                                continue;
+                            }
+                            leafLandmarkNumber =
+                                pCurrent->certificateProperties[type].mtc.landmarkNumber;
                         }
 
                         if ((OK != CERT_STORE_mtcCaIdMatchesType(
                                       pCaId, caIdLen, pLeafCaId, leafCaIdLen,
-                                      type, leafLogNumber, &idMatches)) ||
+                                      type, leafLogNumber, leafLandmarkNumber, &idMatches)) ||
                             (FALSE == idMatches))
                         {
                             continue;
@@ -4871,6 +5179,70 @@ exit:
     return status;
 }
 
+/* Associates an authoritative landmark number with a stored landmark-relative
+ * leaf certificate. Zero is reserved to mean that the number is unknown. */
+MOC_EXTERN MSTATUS
+CERT_STORE_setMtcLandmarkNumber(const certStorePtr pCertStore,
+                                const ubyte *pLeafCertificate,
+                                ubyte4 leafCertificateLen,
+                                ubyte8 landmarkNumber)
+{
+    MSTATUS status = ERR_NULL_POINTER;
+    certStore *pStore = (certStore *) pCertStore;
+    identityPair *pCurrent;
+    ubyte4 indexA, indexT;
+    sbyte4 cmpResult;
+    intBoolean found = FALSE;
+
+    if ((NULL == pCertStore) || (NULL == pLeafCertificate))
+        goto exit;
+
+    if ((0 == leafCertificateLen) || (0 == landmarkNumber))
+    {
+        status = ERR_INVALID_ARG;
+        goto exit;
+    }
+
+    if (OK > (status = CERT_STORE_checkStore(pCertStore)))
+        goto exit;
+
+    for (indexA = 0; indexA < CERT_STORE_AUTH_TYPE_ARRAY_SIZE; indexA++)
+    {
+        for (indexT = 0; indexT < CERT_STORE_IDENTITY_TYPE_ARRAY_SIZE; indexT++)
+        {
+            pCurrent = pStore->pIdentityMatrixList[indexA][indexT];
+
+            while (NULL != pCurrent)
+            {
+                ubyte4 type = CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK;
+
+                if ((0 != pCurrent->numCertificate[type]) &&
+                    (NULL != pCurrent->certificates[type]) &&
+                    (pCurrent->certificates[type][0].length == leafCertificateLen))
+                {
+                    status = DIGI_MEMCMP(pCurrent->certificates[type][0].data,
+                                         pLeafCertificate, leafCertificateLen,
+                                         &cmpResult);
+                    if (OK != status)
+                        goto exit;
+
+                    if (0 == cmpResult)
+                    {
+                        pCurrent->certificateProperties[type].mtc.landmarkNumber = landmarkNumber;
+                        found = TRUE;
+                    }
+                }
+
+                pCurrent = (identityPair *) pCurrent->pNextIdentityKeyPair;
+            }
+        }
+    }
+
+    status = (TRUE == found) ? OK : ERR_CERT_NOT_FOUND;
+
+exit:
+    return status;
+}
 #endif /* __ENABLE_DIGICERT_MTC__ */
 
 static MSTATUS
@@ -6569,6 +6941,14 @@ static MSTATUS CERT_STORE_updateIdentityByAliasEx (
                 pCurrent->signAlgoId[certIndex] = testIdentity.signAlgoId[certIndex];
                 pCurrent->certKeyUsage[certIndex] = testIdentity.certKeyUsage[certIndex];
                 pCurrent->certAlgoId = testIdentity.certAlgoId;
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+                if (CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK == certIndex)
+                {
+                    CERT_STORE_mtcSetLandmarkNumber(
+                        pCurrent, certIndex, &pCurrent->certificates[certIndex][0]);
+                }
+#endif
 
                 if (TRUE == haveNewKey)
                 {

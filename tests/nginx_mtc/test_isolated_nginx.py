@@ -33,6 +33,39 @@ class HarnessTests(unittest.TestCase):
             self.assertIsNone(runner.container_root)
             self.assertEqual(runner.container_path(Path(name) / "lib"), str(Path(name) / "lib"))
 
+    def test_container_forwards_only_landmark_variables(self):
+        environment = {
+            "MTC_LANDMARK_01": "1",
+            "MTC_LANDMARK_0100000000000A": "2",
+            "MTC_LANDMARK_0A": "3",
+            "MTC_LANDMARK_ab": "lowercase",
+            "MTC_LANDMARK_1234567890ABCDEF0": "too-long-name",
+            "MTC_LANDMARK_FILE": "/repo/landmarks.map",
+            "LD_0100000000000A": "old-prefix",
+            "UNRELATED_SETTING": "do-not-forward",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            runner = harness.NginxRunner(container="test", library_dir="/repo/lib",
+                                         provider_config=Path("/repo/openssl.cnf"))
+            argv = runner.argv()
+
+        self.assertIn("LD_LIBRARY_PATH=/repo/lib", argv)
+        self.assertIn("OPENSSL_CONF=/repo/openssl.cnf", argv)
+        self.assertIn("MTC_LANDMARK_01=1", argv)
+        self.assertIn("MTC_LANDMARK_0100000000000A=2", argv)
+        self.assertIn("MTC_LANDMARK_0A=3", argv)
+        self.assertNotIn("MTC_LANDMARK_ab=lowercase", argv)
+        self.assertNotIn("MTC_LANDMARK_1234567890ABCDEF0=too-long-name", argv)
+        self.assertIn("MTC_LANDMARK_FILE=/repo/landmarks.map", argv)
+        self.assertNotIn("LD_0100000000000A=old-prefix", argv)
+        self.assertNotIn("UNRELATED_SETTING=do-not-forward", argv)
+
+    def test_host_launch_inherits_landmark_variables_without_rewriting_them(self):
+        with patch.dict(os.environ, {"MTC_LANDMARK_0100000000000A": "1"}, clear=True):
+            runner = harness.NginxRunner()
+            self.assertEqual(runner.environment()["MTC_LANDMARK_0100000000000A"], "1")
+            self.assertEqual(runner.argv(), [runner.executable])
+
     def test_mapping_preserves_paths_outside_root(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name) / "repo"

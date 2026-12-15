@@ -154,9 +154,19 @@ class NginxRunner:
         return env
 
     def argv(self):
-        prefix = (["podman", "exec", self.container, "env",
-                   "LD_LIBRARY_PATH=" + self.container_path(self.library_dir),
-                   "OPENSSL_CONF=" + self.container_path(self.provider_config)] if self.container else [])
+        prefix = []
+        if self.container:
+            prefix = ["podman", "exec", self.container, "env",
+                      "LD_LIBRARY_PATH=" + self.container_path(self.library_dir),
+                      "OPENSSL_CONF=" + self.container_path(self.provider_config)]
+            prefix.extend(
+                f"{name}={value}"
+                for name, value in sorted(os.environ.items())
+                if re.fullmatch(r"MTC_LANDMARK_[0-9A-F]{2,16}", name)
+            )
+            if os.environ.get("MTC_LANDMARK_FILE"):
+                prefix.append("MTC_LANDMARK_FILE=" +
+                              self.container_path(os.environ["MTC_LANDMARK_FILE"]))
         return prefix + [self.executable]
 
     def owned_pid(self, directory, config, pid=None):
