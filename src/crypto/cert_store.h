@@ -359,11 +359,13 @@ CERT_STORE_traverseMtcCaIds(const certStorePtr pCertStore,
  * suffix) only contains the standalone slot; a landmarkGroups(2) group ID
  * (\c caID.2.N...) contains both the standalone slot and any
  * landmark-relative slot from log \c N; a landmarks(1) ID (\c caID.1.N...)
- * contains only a landmark-relative slot from log \c N. Individual landmark
- * numbers are not tracked, so any landmark-relative slot from a matching
- * log is treated as contained. This is used by a server, after reading the
- * trust anchor IDs offered in a client's trust_anchors extension, to pick
- * which of its own identities to present.
+ * contains only the exact landmark-relative slot from log \c N. A group
+ * matches a landmark-relative slot only if the stored landmark number is no
+ * greater than the group's bound. Group and landmark IDs must have exactly
+ * three suffix arcs; incomplete or extra arcs do not match. A landmark slot
+ * whose landmark number has not been set is not eligible. This is used by a
+ * server, after reading the trust anchor IDs offered in a client's
+ * trust_anchors extension, to pick which of its own identities to present.
  * <p>Every identity in the store is checked (there is no CA-ID index), so
  * this call is O(identities). The function returns references to data
  * inside the store; do not alter or free the returned key or certificates.
@@ -413,6 +415,29 @@ CERT_STORE_findIdentityByMtcCaId(const certStorePtr pCertStore,
                                  sbyte4 *pRetNumCertificates,
                                  ubyte4 *pRetCertType,
                                  ubyte4 *pRetCertAlgoId);
+
+/**
+ * Associate an authoritative landmark number with a landmark-relative leaf
+ * certificate already stored in the certificate store. The certificate is
+ * matched by its complete DER encoding, so this also works for identities
+ * without an alias. Existing identities have no known landmark number until
+ * this function is called; they remain ineligible for landmark selection.
+ *
+ * @param pCertStore          The store containing the landmark certificate.
+ * @param pLeafCertificate    DER encoding of the stored landmark-relative
+ *                            leaf certificate.
+ * @param leafCertificateLen  Length of \c pLeafCertificate in bytes.
+ * @param landmarkNumber     The positive, authoritative landmark number.
+ *
+ * @return \c OK if one or more matching landmark leaf certificates were
+ *         updated; \c ERR_CERT_NOT_FOUND if no stored landmark leaf matches;
+ *         otherwise a negative number error code.
+ */
+MOC_EXTERN MSTATUS
+CERT_STORE_setMtcLandmarkNumber(const certStorePtr pCertStore,
+                                const ubyte *pLeafCertificate,
+                                ubyte4 leafCertificateLen,
+                                ubyte8 landmarkNumber);
 #endif /* __ENABLE_DIGICERT_MTC__ */
 
 #if defined(__ENABLE_DIGICERT_MINIMAL_CA__)

@@ -242,9 +242,40 @@ export MTC_LANDMARKS="$FIXTURE_DIR/landmarks.txt"
 export MTC_SUBTREES="$FIXTURE_DIR/subtrees.txt"
 export PROVIDER_CONFIG="$PWD/samples/nginx_mtc/openssl.cnf"
 
+LANDMARK_SERIAL=$("$CLIENT" x509 -in "$LANDMARK_CERT" -noout -serial)
+LANDMARK_SERIAL=${LANDMARK_SERIAL#serial=}
+test "$LANDMARK_SERIAL" = 0100000000000A
+export "MTC_LANDMARK_${LANDMARK_SERIAL}=1"
+printf 'Landmark metadata: MTC_LANDMARK_%s=1\n' "$LANDMARK_SERIAL"
+
 umask 077
 mkdir -p mtc-runtime
 ```
+
+The included landmark fixture has serial `0100000000000A` (log 1, index 10)
+and landmark trust anchor ID `32473.1.1.1.1`, so its landmark number is `1`.
+The environment name uses uppercase hexadecimal, two digits per serial value
+byte, with no prefix or separators; the value is canonical decimal. Set the
+number from the certificate's `trust_anchor_id` property or the CA's landmark
+sequence. A missing, zero, or invalid value does not stop loading: the
+landmark remains unknown and is not selected.
+
+A running NGINX cannot receive new environment variables, so a renewed
+landmark certificate (new serial) loaded by `nginx -s reload` would stay
+unknown. For reloads, set `MTC_LANDMARK_FILE` once at startup to the path of a
+mapping file and update that file before each reload:
+
+```text
+0100000000000A 1
+0100000000002C 2
+```
+
+Each line is the serial in the same uppercase hexadecimal form, whitespace,
+then the decimal landmark number. The file is re-read every time a landmark
+certificate is loaded. A serial-specific `MTC_LANDMARK_<serial>` variable, if
+successfully read or reported as oversized, takes precedence over the file.
+Invalid or oversized values leave the landmark unknown rather than falling back.
+Other environment-read errors trigger file lookup; their statuses vary by platform.
 
 The checked-in provider configuration activates the Digi and default providers.
 It is scoped to the test process; the integration scripts copy it to their
@@ -260,20 +291,30 @@ NGINX runs separately in the container. `--library-dir "$PWD/lib"` sets its
 `LD_LIBRARY_PATH` to the connector libraries, not the client executable.
 Use the correct path.
 
+Unset the mapping file before running the suite. Otherwise, the
+`landmark-missing-fallback` case may find the serial in that file and select
+the landmark certificate instead of the standalone certificate.
+
 ```bash
+unset MTC_LANDMARK_FILE
 python3 tests/nginx_mtc/local_integration.py \
   --client "$CLIENT" \
   --container mtc-al2023 --library-dir "$PWD/lib" \
   --host-root "$HOST_ROOT" --container-root "$CONTAINER_ROOT" \
   --fixture-cert "$MTC_CERT" --fixture-key "$MTC_KEY" \
+  --landmark-cert "$LANDMARK_CERT" \
   --ca "$MTC_CA" --hostname "$MTC_HOST" --runtime-dir "$PWD/mtc-runtime" \
   --output "$PWD/mtc-runtime/results.json"
 ```
 
-This runs 11 cases using **NGINX with the connector as the server** and
-OpenSSL as the client. The tests check what the server presents and whether
-the client can verify it. In negative cases, rejection is performed by the
-client; these cases do not test server-side client-certificate validation.
+The standard suite runs 11 cases using **NGINX with the connector as the
+server** and OpenSSL as the client. `--landmark-cert` adds four selection cases
+for the current fixture landmark, a stale client bound, a missing variable, and
+an invalid value. The harness passes only serial-shaped `MTC_LANDMARK_*`
+variables and `MTC_LANDMARK_FILE` (path-mapped) to the container; it does not
+forward the rest of the host environment. In negative
+cases, rejection is performed by the client; these cases do not test
+server-side client-certificate validation.
 
 ### Serving certificates
 
@@ -286,6 +327,10 @@ client; these cases do not test server-side client-certificate validation.
 | `traditional-fallback` | Server presents the generated traditional certificate to a client that trusts it. |
 | `mtc-trust-rejects-traditional` | Client configured with MTC trust rejects the self-signed traditional certificate. |
 | `invalid-proof` | Server presents an MTC with an altered proof, which the client rejects. |
+| `landmark-current` | A client with the fixture's landmark state receives the landmark-relative certificate. |
+| `landmark-stale-fallback` | A client with no active landmark state receives the standalone certificate. |
+| `landmark-missing-fallback` | With the server variable unset, a client advertising the fixture state receives the standalone certificate. |
+| `landmark-invalid-fallback` | With an invalid server value, a client advertising the fixture state receives the standalone certificate. |
 
 ### Local renewal
 
@@ -370,6 +415,14 @@ python3 tests/nginx_mtc/local_integration.py --manual \
   --fixture-key "$MTC_KEY" --hostname "$MTC_HOST" \
   --runtime-dir "$PWD/mtc-runtime" --port 2222
 ```
+
+The exported `MTC_LANDMARK_${LANDMARK_SERIAL}=1` is inherited by a host NGINX process and
+explicitly forwarded to the container launch. The connector reads it while
+NGINX loads certificates at startup. To verify missing-variable fallback, stop
+the server and restart it with the same command prefixed by
+`env -u "MTC_LANDMARK_${LANDMARK_SERIAL}"`. Restart the NGINX process after
+changing a variable; changing the launching shell does not change an
+already-running process. Entries in `MTC_LANDMARK_FILE` only need a reload.
 
 ### Connect to the server
 
@@ -593,13 +646,14 @@ running each script with `--help`.
 | `--container`, `--library-dir` | Local Podman container and connector library directory. |
 | `--host-root`, `--container-root` | Optional paired mount roots; omit both for identical host/container paths. |
 | `--fixture-cert`, `--fixture-key`, `--hostname` | Server certificate, matching key and DNS hostname. |
+| `--landmark-cert` | Optional landmark-relative certificate; adds current, stale, missing, and invalid metadata selection cases to automated mode. |
 | `--runtime-dir` | Parent directory for private per-run files and logs. |
 | `--client`, `--ca`, `--output` | MTC client, trusted CA and JSON report; required for automated tests. |
 | `--early-data` | Add the two ticket/early-data tests for a 0-RTT build. |
 | `--manual`, `--port` | Start only a manual server; optional port is 1-65535, otherwise automatically selected. |
 | `--additional-cert` | Add a certificate using `--fixture-key`; repeatable in manual mode only. |
 
-Manual mode does not accept `--client`, `--ca`, `--output` or `--early-data`;
+Manual mode does not accept `--client`, `--ca`, `--output`, `--early-data` or `--landmark-cert`;
 `--port` and `--additional-cert` are only for manual mode. For `pidfile_race_integration.py`, all
 options in its example are required except the paired mount roots when paths
 are identical: `--certificate` and `--key` identify the server files, and

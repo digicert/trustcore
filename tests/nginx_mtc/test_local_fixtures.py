@@ -2,6 +2,7 @@
 import importlib.util
 import io
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -50,6 +51,61 @@ class FallbackFixtureTests(unittest.TestCase):
                 local.write_fallback_certificate(shutil.which("openssl"), root / "missing.key",
                                                  "fixture.example", root / "traditional.pem", root)
             self.assertTrue((root / "diagnostics.log").is_file())
+
+
+class LandmarkEnvironmentNameTests(unittest.TestCase):
+    def test_serial_output_becomes_canonical_environment_name(self):
+        with patch.object(local, "command", return_value=b"serial=0100000000000a\n"):
+            self.assertEqual(
+                local.landmark_serial_environment_name("client", "/landmark.pem"),
+                "MTC_LANDMARK_0100000000000A")
+
+    def test_invalid_or_unbounded_serial_output_is_rejected(self):
+        for output in [b"serial=0x10\n", b"serial=01\n", b"serial=1\n",
+                   b"serial=FFFFFFFFFFFFFFFFF\n"]:
+            with self.subTest(output=output), \
+                 patch.object(local, "command", return_value=output):
+                with self.assertRaisesRegex(ValueError, "serial"):
+                    local.landmark_serial_environment_name("client", "/landmark.pem")
+
+
+class LandmarkIntegrationOrchestrationTests(unittest.TestCase):
+    def test_landmark_cases_cover_current_stale_missing_and_invalid_values(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            acceptance = local.LocalAcceptance.__new__(local.LocalAcceptance)
+            acceptance.runtime = root
+            acceptance.args = type("Args", (), {})()
+            acceptance.fixture = root / "standalone.pem"
+            acceptance.landmark_cert = root / "landmark.pem"
+            acceptance.landmark_variable_name = "MTC_LANDMARK_0100000000000A"
+            acceptance.strict = ["-mtc_cas", "/mtc-ca.pem"]
+            launches = []
+
+            def observe_launch(name, certificate, cases, **kwargs):
+                launches.append((name, os.environ.get(acceptance.landmark_variable_name),
+                                 cases[0].certificate, kwargs["additional_certificates"]))
+
+            inherited = {
+                "MTC_CA_ID": "32473.1",
+                "MTC_LOG": "1",
+                "MTC_LANDMARKS": str(root / "landmarks.txt"),
+                "MTC_SUBTREES": str(root / "subtrees.txt"),
+                "MTC_LANDMARK_0100000000000A": "9",
+            }
+            with patch.dict("os.environ", inherited, clear=True), \
+                 patch.object(acceptance, "serve_cases", side_effect=observe_launch):
+                acceptance.landmark_cases()
+                self.assertEqual(os.environ["MTC_LANDMARK_0100000000000A"], "9")
+
+            self.assertEqual([entry[0] for entry in launches], [
+                "landmark-current", "landmark-stale-fallback",
+                "landmark-missing-fallback", "landmark-invalid-fallback",
+            ])
+            self.assertEqual([entry[1] for entry in launches], ["1", "1", None, "not-a-number"])
+            self.assertEqual(launches[0][2], acceptance.landmark_cert)
+            self.assertEqual([entry[2] for entry in launches[1:]], [acceptance.fixture] * 3)
+            self.assertTrue(all(entry[3] == [acceptance.landmark_cert] for entry in launches))
 
 
 class ManualServerTests(unittest.TestCase):

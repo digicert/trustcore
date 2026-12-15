@@ -17,6 +17,8 @@
  *
  */
 #include "../../common/moptions.h"
+#include <stdlib.h>
+#include <stdio.h>
 
 #include "../../common/mtypes.h"
 #include "../../common/mocana.h"
@@ -36,6 +38,9 @@
 #include "../../crypto/pubcrypto.h"
 #include "../../crypto/ca_mgmt.h"
 #include "../../crypto/cert_store.h"
+#if defined(__ENABLE_DIGICERT_MTC__)
+#include "../cert_store.c"
+#endif
 
 #include "../../../unit_tests/unittest.h"
 
@@ -877,6 +882,515 @@ exit:
 
     CERT_STORE_releaseStore(&pCertStore);
 
+    return retVal;
+}
+
+#if defined(__ENABLE_DIGICERT_MTC__)
+static MSTATUS mtc_set_test_environment_variable(const sbyte *pName,
+                                                const sbyte *pValue)
+{
+#if defined(__RTOS_WIN32__)
+    sbyte assignment[64];
+    ubyte4 nameLength;
+    ubyte4 valueLength = (NULL == pValue) ? 0 : DIGI_STRLEN(pValue);
+
+    if (NULL == pName)
+        return ERR_NULL_POINTER;
+
+    nameLength = DIGI_STRLEN(pName);
+    if ((nameLength + valueLength + 2) > sizeof(assignment))
+        return ERR_BUFFER_TOO_SMALL;
+
+    DIGI_MEMCPY(assignment, pName, nameLength);
+    assignment[nameLength] = '=';
+    if (0 != valueLength)
+        DIGI_MEMCPY(assignment + nameLength + 1, pValue, valueLength);
+    assignment[nameLength + valueLength + 1] = 0;
+    return (0 == _putenv((const char *) assignment)) ? OK : ERR_GENERAL;
+#else
+    if (NULL == pValue)
+        return (0 == unsetenv((const char *) pName)) ? OK : ERR_GENERAL;
+    return (0 == setenv((const char *) pName, (const char *) pValue, 1)) ? OK : ERR_GENERAL;
+#endif
+}
+
+static int mtc_expect_variable_name(ubyte8 serialValue, const sbyte *pExpected)
+{
+    int retVal = 0;
+    sbyte variableName[32] = { 0 };
+    sbyte4 cmpResult = -1;
+    ubyte4 expectedLength = DIGI_STRLEN(pExpected);
+    MSTATUS status;
+
+    status = CERT_STORE_mtcFormatSerialVariableName(serialValue, variableName,
+                                                     sizeof(variableName));
+    retVal += UNITTEST_STATUS(0, status);
+    retVal += UNITTEST_INT(0, DIGI_STRLEN(variableName), expectedLength);
+    status = DIGI_MEMCMP(variableName, pExpected, expectedLength, &cmpResult);
+    retVal += UNITTEST_STATUS(0, status);
+    retVal += UNITTEST_INT(0, cmpResult, 0);
+    return retVal;
+}
+
+int cert_store_test_mtc_landmark_environment_parsing()
+{
+    int retVal = 0;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    MSTATUS status;
+    ubyte8 landmarkNumber = 0;
+    sbyte variableName[20] = { 0 };
+    ubyte8 serialNumber = 0;
+    const ubyte paddedSerial[] = { 0x00, 0x80 };
+    const ubyte maximumSerial[] = {
+        0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    };
+    const ubyte highBitSerial[] = { 0x80 };
+    const ubyte oversizedSerial[] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09
+    };
+
+    retVal += mtc_expect_variable_name(1, (const sbyte *) "MTC_LANDMARK_01");
+    retVal += mtc_expect_variable_name((ubyte8) 0x0100000000000AULL,
+                                       (const sbyte *) "MTC_LANDMARK_0100000000000A");
+    retVal += mtc_expect_variable_name((ubyte8) 0xffffffffffffffffULL,
+                                       (const sbyte *) "MTC_LANDMARK_FFFFFFFFFFFFFFFF");
+
+    status = CERT_STORE_mtcFormatSerialVariableName(1, variableName, 4);
+    retVal += UNITTEST_INT(0, status, ERR_BUFFER_TOO_SMALL);
+    status = CERT_STORE_mtcFormatSerialVariableName(0, variableName,
+                                                     sizeof(variableName));
+    retVal += UNITTEST_INT(0, status, ERR_INVALID_ARG);
+
+    status = CERT_STORE_mtcParseSerialValue(
+        paddedSerial, sizeof(paddedSerial), &serialNumber);
+    retVal += UNITTEST_INT(0, status, OK);
+    retVal += UNITTEST_INT(0, serialNumber, 0x80);
+    status = CERT_STORE_mtcParseSerialValue(
+        maximumSerial, sizeof(maximumSerial), &serialNumber);
+    retVal += UNITTEST_INT(0, status, OK);
+    retVal += UNITTEST_INT(0,
+        (serialNumber == (ubyte8) 0xffffffffffffffffULL), TRUE);
+    status = CERT_STORE_mtcParseSerialValue(
+        highBitSerial, sizeof(highBitSerial), &serialNumber);
+    retVal += UNITTEST_INT(0, status, OK);
+    retVal += UNITTEST_INT(0, serialNumber, 0x80);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseSerialValue(
+        oversizedSerial, sizeof(oversizedSerial), &serialNumber), ERR_CERT_INVALID_STRUCT);
+
+    status = CERT_STORE_mtcParseLandmarkNumber((const sbyte *) "1", &landmarkNumber);
+    retVal += UNITTEST_INT(0, status, OK);
+    retVal += UNITTEST_INT(0, landmarkNumber, 1);
+    status = CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "18446744073709551615", &landmarkNumber);
+    retVal += UNITTEST_INT(0, status, OK);
+    retVal += UNITTEST_INT(0,
+        (landmarkNumber == (ubyte8) 0xffffffffffffffffULL), TRUE);
+
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "0", &landmarkNumber), ERR_INVALID_ARG);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "01", &landmarkNumber), ERR_INVALID_ARG);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "+1", &landmarkNumber), ERR_INVALID_ARG);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "-1", &landmarkNumber), ERR_INVALID_ARG);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) " 1", &landmarkNumber), ERR_INVALID_ARG);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "1 ", &landmarkNumber), ERR_INVALID_ARG);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "1x", &landmarkNumber), ERR_INVALID_ARG);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "18446744073709551616", &landmarkNumber), ERR_INVALID_ARG);
+    retVal += UNITTEST_INT(0, CERT_STORE_mtcParseLandmarkNumber(
+        (const sbyte *) "", &landmarkNumber), ERR_INVALID_ARG);
+#endif
+    return retVal;
+}
+
+int cert_store_test_mtc_landmark_environment_lookup()
+{
+    int retVal = 0;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    MSTATUS status;
+    SizedBuffer landmark = { 0 };
+    ubyte8 landmarkNumber = 0;
+    ubyte8 serialNumber = 0;
+    const sbyte variableName[] = "MTC_LANDMARK_0100000000000A";
+
+    UNITTEST_STATUS_GOTO(0,
+        DIGICERT_readFile("../../../keystore/mtc/landmark.der",
+                          &landmark.data, &landmark.length), retVal, exit);
+    status = CERT_STORE_getMtcLeafSerialNumber(&landmark, &serialNumber);
+    retVal += UNITTEST_STATUS(0, status);
+    retVal += UNITTEST_INT(0,
+        (serialNumber == (ubyte8) 0x0100000000000AULL), TRUE);
+    retVal += mtc_expect_variable_name(serialNumber,
+                                       (const sbyte *) variableName);
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(variableName, NULL), retVal, exit);
+
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(variableName, (const sbyte *) "42"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 42);
+
+    /* the old loader-namespace name must no longer be honored */
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(variableName, NULL), retVal, exit);
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(
+            (const sbyte *) "LD_0100000000000A", (const sbyte *) "42"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+    (void) mtc_set_test_environment_variable(
+        (const sbyte *) "LD_0100000000000A", NULL);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(variableName, (const sbyte *) "0"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(variableName, (const sbyte *) "not-a-number"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+exit:
+    status = mtc_set_test_environment_variable(variableName, NULL);
+    retVal += UNITTEST_STATUS(0, status);
+    if (NULL != landmark.data)
+        DIGI_FREE((void **) &landmark.data);
+#endif
+    return retVal;
+}
+
+int cert_store_test_mtc_landmark_replacement_reset()
+{
+    int retVal = 0;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    MSTATUS status;
+    identityPair existingIdentity = { 0 };
+    identityPair addedIdentity = { 0 };
+    SizedBuffer landmark = { 0 };
+    const sbyte variableName[] = "MTC_LANDMARK_0100000000000A";
+    ubyte4 landmarkType = CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK;
+
+    UNITTEST_STATUS_GOTO(0,
+        DIGICERT_readFile("../../../keystore/mtc/landmark.der",
+                          &landmark.data, &landmark.length), retVal, exit);
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(variableName, (const sbyte *) "42"),
+        retVal, exit);
+
+    existingIdentity.certificateProperties[landmarkType].mtc.landmarkNumber = 7;
+    CERT_STORE_mtcSetLandmarkNumber(&existingIdentity, landmarkType, &landmark);
+    retVal += UNITTEST_INT(0,
+        existingIdentity.certificateProperties[landmarkType].mtc.landmarkNumber, 42);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(variableName, NULL), retVal, exit);
+    CERT_STORE_mtcSetLandmarkNumber(&existingIdentity, landmarkType, &landmark);
+    retVal += UNITTEST_INT(0,
+        existingIdentity.certificateProperties[landmarkType].mtc.landmarkNumber, 0);
+
+    addedIdentity.certificateProperties[CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE]
+        .mtc.landmarkNumber = 9;
+    CERT_STORE_mtcSetLandmarkNumber(&addedIdentity, landmarkType, &landmark);
+    retVal += UNITTEST_INT(0,
+        addedIdentity.certificateProperties[landmarkType].mtc.landmarkNumber, 0);
+    retVal += UNITTEST_INT(0,
+        addedIdentity.certificateProperties[CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE]
+            .mtc.landmarkNumber, 9);
+
+exit:
+    status = mtc_set_test_environment_variable(variableName, NULL);
+    retVal += UNITTEST_STATUS(0, status);
+    if (NULL != landmark.data)
+        DIGI_FREE((void **) &landmark.data);
+#endif
+    return retVal;
+}
+
+static MSTATUS mtc_write_test_file(const char *pPath, const char *pContents)
+{
+    FILE *pFile = fopen(pPath, "w");
+
+    if (NULL == pFile)
+        return ERR_FILE_OPEN_FAILED;
+    fputs(pContents, pFile);
+    return (0 == fclose(pFile)) ? OK : ERR_FILE_WRITE_FAILED;
+}
+
+static int mtc_match_case(const ubyte *pRequestedId,
+                          ubyte4 requestedIdLen,
+                          ubyte4 certType,
+                          ubyte4 leafLogNumber,
+                          ubyte8 leafLandmarkNumber,
+                          intBoolean expectedMatch)
+{
+    static const ubyte leafCaId[] = { 0x81, 0xfd, 0x59, 0x01 };
+    int retVal = 0;
+    intBoolean matched = FALSE;
+    MSTATUS status = CERT_STORE_mtcCaIdMatchesType(
+        pRequestedId, requestedIdLen, leafCaId, sizeof(leafCaId),
+        certType, leafLogNumber, leafLandmarkNumber, &matched);
+
+    retVal += UNITTEST_STATUS(0, status);
+    retVal += UNITTEST_INT(0, matched, expectedMatch);
+    return retVal;
+}
+#endif /* __ENABLE_DIGICERT_MTC__ */
+
+int cert_store_test_mtc_landmark_mapping_file()
+{
+    int retVal = 0;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    MSTATUS status;
+    SizedBuffer landmark = { 0 };
+    ubyte8 landmarkNumber = 0;
+    const char mapPath[] = "mtc_landmark_map.tmp";
+    const sbyte fileVariable[] = "MTC_LANDMARK_FILE";
+    const sbyte serialVariable[] = "MTC_LANDMARK_0100000000000A";
+
+    UNITTEST_STATUS_GOTO(0,
+        DIGICERT_readFile("../../../keystore/mtc/landmark.der",
+                          &landmark.data, &landmark.length), retVal, exit);
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(serialVariable, NULL), retVal, exit);
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(fileVariable, (const sbyte *) mapPath),
+        retVal, exit);
+
+    /* a serial listed in the mapping file gets its landmark number */
+    UNITTEST_STATUS_GOTO(0,
+        mtc_write_test_file(mapPath, "0200000000000B 3\n0100000000000A 7\n"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 7);
+
+    /* the file is re-read on every load, so a reload sees an edited entry */
+    UNITTEST_STATUS_GOTO(0,
+        mtc_write_test_file(mapPath, "0100000000000A 9\r\n"), retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 9);
+
+    /* the serial-specific variable wins over the file */
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(serialVariable, (const sbyte *) "42"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 42);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(serialVariable, (const sbyte *) "bad"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(
+            serialVariable, (const sbyte *) "123456789012345678901"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_set_test_environment_variable(serialVariable, NULL), retVal, exit);
+
+    /* unlisted serial, a longer serial sharing the prefix, a bad number and
+     * a missing file all leave the landmark unknown */
+    UNITTEST_STATUS_GOTO(0,
+        mtc_write_test_file(mapPath, "0200000000000B 3\n0100000000000AFF 5\n"),
+        retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+    UNITTEST_STATUS_GOTO(0,
+        mtc_write_test_file(mapPath, "0100000000000A seven\n"), retVal, exit);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+    remove(mapPath);
+    CERT_STORE_mtcReadLandmarkNumber(&landmark, &landmarkNumber);
+    retVal += UNITTEST_INT(0, landmarkNumber, 0);
+
+exit:
+    status = mtc_set_test_environment_variable(fileVariable, NULL);
+    retVal += UNITTEST_STATUS(0, status);
+    status = mtc_set_test_environment_variable(serialVariable, NULL);
+    retVal += UNITTEST_STATUS(0, status);
+    remove(mapPath);
+    if (NULL != landmark.data)
+        DIGI_FREE((void **) &landmark.data);
+#endif
+    return retVal;
+}
+
+int cert_store_test_mtc_trust_anchor_matching()
+{
+    int retVal = 0;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    const ubyte caId[] = { 0x81, 0xfd, 0x59, 0x01 };
+    const ubyte staleGroupId[] = { 0x81, 0xfd, 0x59, 0x01, 2, 1, 1 };
+    const ubyte matchingGroupId[] = { 0x81, 0xfd, 0x59, 0x01, 2, 1, 2 };
+    const ubyte newerGroupId[] = { 0x81, 0xfd, 0x59, 0x01, 2, 1, 3 };
+    const ubyte exactLandmarkId[] = { 0x81, 0xfd, 0x59, 0x01, 1, 1, 2 };
+    const ubyte differentLandmarkId[] = { 0x81, 0xfd, 0x59, 0x01, 1, 1, 1 };
+    const ubyte newerLandmarkId[] = { 0x81, 0xfd, 0x59, 0x01, 1, 1, 3 };
+    const ubyte wrongLogId[] = { 0x81, 0xfd, 0x59, 0x01, 1, 2, 2 };
+    const ubyte incompleteGroupId[] = { 0x81, 0xfd, 0x59, 0x01, 2, 1 };
+    const ubyte extraArcGroupId[] = { 0x81, 0xfd, 0x59, 0x01, 2, 1, 2, 0 };
+    const ubyte nonMinimalArcId[] = {
+        0x81, 0xfd, 0x59, 0x01, 0x80, 2, 1, 2
+    };
+    const ubyte overflowLogId[] = {
+        0x81, 0xfd, 0x59, 0x01, 1, 0x90, 0x80, 0x80, 0x80, 0x01, 1
+    };
+    const ubyte overflowArcId[] = {
+        0x81, 0xfd, 0x59, 0x01, 0x82,
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01,
+        1, 1
+    };
+
+    retVal += mtc_match_case(
+        caId, sizeof(caId), CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE,
+        0, 0, TRUE);
+    retVal += mtc_match_case(
+        caId, sizeof(caId), CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK,
+        1, 2, FALSE);
+    retVal += mtc_match_case(
+        staleGroupId, sizeof(staleGroupId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, FALSE);
+    retVal += mtc_match_case(
+        staleGroupId, sizeof(staleGroupId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE, 1, 2, TRUE);
+    retVal += mtc_match_case(
+        matchingGroupId, sizeof(matchingGroupId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, TRUE);
+    retVal += mtc_match_case(
+        newerGroupId, sizeof(newerGroupId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, TRUE);
+    retVal += mtc_match_case(
+        exactLandmarkId, sizeof(exactLandmarkId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, TRUE);
+    retVal += mtc_match_case(
+        differentLandmarkId, sizeof(differentLandmarkId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, FALSE);
+    retVal += mtc_match_case(
+        newerLandmarkId, sizeof(newerLandmarkId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, FALSE);
+    retVal += mtc_match_case(
+        wrongLogId, sizeof(wrongLogId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, FALSE);
+    retVal += mtc_match_case(
+        matchingGroupId, sizeof(matchingGroupId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 0, FALSE);
+    retVal += mtc_match_case(
+        incompleteGroupId, sizeof(incompleteGroupId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE, 1, 2, FALSE);
+    retVal += mtc_match_case(
+        extraArcGroupId, sizeof(extraArcGroupId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE, 1, 2, FALSE);
+    retVal += mtc_match_case(
+        nonMinimalArcId, sizeof(nonMinimalArcId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE, 1, 2, FALSE);
+    retVal += mtc_match_case(
+        overflowLogId, sizeof(overflowLogId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, FALSE);
+    retVal += mtc_match_case(
+        overflowArcId, sizeof(overflowArcId),
+        CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK, 1, 2, FALSE);
+#endif
+
+    return retVal;
+}
+
+int cert_store_test_mtc_landmark_properties()
+{
+    int retVal = 0;
+#if defined(__ENABLE_DIGICERT_MTC__)
+    MSTATUS status;
+    certStore store = { 0 };
+    identityPair identity = { 0 };
+    SizedBuffer landmark = { 0 };
+    SizedBuffer standalone = { 0 };
+    ubyte4 certType = CERT_STORE_IDENTITY_CERT_TYPE_ARRAY_SIZE;
+    const ubyte groupId[] = { 0x81, 0xfd, 0x59, 0x01, 2, 1, 2 };
+    const ubyte oldGroupId[] = { 0x81, 0xfd, 0x59, 0x01, 2, 1, 1 };
+    const ubyte exactId[] = { 0x81, 0xfd, 0x59, 0x01, 1, 1, 2 };
+
+    UNITTEST_STATUS_GOTO(
+        0, DIGICERT_readFile("../../../keystore/mtc/landmark.der",
+                             &landmark.data, &landmark.length), retVal, exit);
+    UNITTEST_STATUS_GOTO(
+        0, DIGICERT_readFile("../../../keystore/mtc/standalone.der",
+                             &standalone.data, &standalone.length), retVal, exit);
+
+    /* Registration of these fixtures fails with ERR_CERT_NOT_EXPECTED_OID
+     * in this test configuration, so construct the stored slots directly. */
+    identity.certificates[CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK] = &landmark;
+    identity.numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK] = 1;
+    identity.certificates[CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE] = &standalone;
+    identity.numCertificate[CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE] = 1;
+    store.pIdentityMatrixList[0][0] = &identity;
+
+    status = CERT_STORE_findIdentityByMtcCaId(
+        &store, groupId, sizeof(groupId), CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK,
+        NULL, 0, NULL, NULL, NULL, &certType, NULL);
+    retVal += UNITTEST_INT(0, status, ERR_CERT_NOT_FOUND);
+
+    status = CERT_STORE_findIdentityByMtcCaId(
+        &store, groupId, sizeof(groupId), CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE,
+        NULL, 0, NULL, NULL, NULL, &certType, NULL);
+    retVal += UNITTEST_INT(0, status, OK);
+    retVal += UNITTEST_INT(0, certType, CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE);
+
+    status = CERT_STORE_setMtcLandmarkNumber(&store, landmark.data, landmark.length, 0);
+    retVal += UNITTEST_INT(0, status, ERR_INVALID_ARG);
+
+    UNITTEST_STATUS_GOTO(
+        0, CERT_STORE_setMtcLandmarkNumber(&store, landmark.data, landmark.length, 2),
+        retVal, exit);
+
+    status = CERT_STORE_findIdentityByMtcCaId(
+        &store, groupId, sizeof(groupId), CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK,
+        NULL, 0, NULL, NULL, NULL, &certType, NULL);
+    retVal += UNITTEST_INT(0, status, OK);
+    retVal += UNITTEST_INT(0, certType, CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK);
+
+    status = CERT_STORE_findIdentityByMtcCaId(
+        &store, exactId, sizeof(exactId), CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK,
+        NULL, 0, NULL, NULL, NULL, &certType, NULL);
+    retVal += UNITTEST_INT(0, status, OK);
+
+    status = CERT_STORE_findIdentityByMtcCaId(
+        &store, oldGroupId, sizeof(oldGroupId), CERT_STORE_IDENTITY_CERT_TYPE_MTC_LANDMARK,
+        NULL, 0, NULL, NULL, NULL, &certType, NULL);
+    retVal += UNITTEST_INT(0, status, ERR_CERT_NOT_FOUND);
+
+    status = CERT_STORE_findIdentityByMtcCaId(
+        &store, oldGroupId, sizeof(oldGroupId), CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE,
+        NULL, 0, NULL, NULL, NULL, &certType, NULL);
+    retVal += UNITTEST_INT(0, status, OK);
+    retVal += UNITTEST_INT(0, certType, CERT_STORE_IDENTITY_CERT_TYPE_MTC_STANDALONE);
+
+    status = CERT_STORE_setMtcLandmarkNumber(&store, standalone.data, standalone.length, 3);
+    retVal += UNITTEST_INT(0, status, ERR_CERT_NOT_FOUND);
+
+exit:
+    if (NULL != landmark.data)
+        DIGI_FREE((void **) &landmark.data);
+    if (NULL != standalone.data)
+        DIGI_FREE((void **) &standalone.data);
+#endif
     return retVal;
 }
 

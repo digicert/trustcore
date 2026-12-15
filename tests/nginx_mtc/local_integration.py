@@ -69,6 +69,19 @@ def pem(data):
     return "-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(data).decode() + "-----END CERTIFICATE-----\n"
 
 
+def landmark_serial_environment_name(client, certificate, log_dir=None):
+    output = command([str(client), "x509", "-in", str(certificate), "-noout", "-serial"],
+                     log_dir=log_dir).decode("ascii").strip()
+    match = re.fullmatch(r"serial=([0-9A-Fa-f]{2,16})", output)
+    if not match or (len(match.group(1)) % 2):
+        raise ValueError("certificate serial is not a bounded MTC serial")
+    serial_number = int(match.group(1), 16)
+    log_number = serial_number >> 48
+    if not 1 <= log_number <= 65535:
+        raise ValueError("certificate serial does not contain a valid MTC log number")
+    return "MTC_LANDMARK_" + match.group(1).upper()
+
+
 def corrupt_inclusion_proof(client, certificate, der):
     parsed = run([str(client), "asn1parse", "-in", str(certificate), "-i"])
     if parsed.returncode:
@@ -113,6 +126,8 @@ class LocalAcceptance:
         os.chmod(args.runtime_dir, 0o700)
         self.runtime = Path(tempfile.mkdtemp(prefix="mc128-", dir=args.runtime_dir)).resolve()
         self.expected = fingerprint(args.fixture_cert)
+        self.landmark_cert = None
+        self.landmark_variable_name = None
         self.results = []
         self.provider = write_provider_config(self.runtime)
         self.runner = NginxRunner(container=args.container, library_dir=args.library_dir,
@@ -124,6 +139,11 @@ class LocalAcceptance:
     def prepare_fixtures(self):
         args = self.args
         require_mtc_certificate(args.client, args.fixture_cert, log_dir=self.runtime)
+        if args.landmark_cert is not None:
+            self.landmark_cert = args.landmark_cert.resolve()
+            require_mtc_certificate(args.client, self.landmark_cert, log_dir=self.runtime)
+            self.landmark_variable_name = landmark_serial_environment_name(
+                args.client, self.landmark_cert, log_dir=self.runtime)
         leaf = bytearray(cert_der(args.fixture_cert))
         self.fixture = self.runtime / "issued.pem"
         self.fixture.write_text(pem(leaf))
@@ -179,7 +199,9 @@ class LocalAcceptance:
             ok &= case.marker in output
         if case.mtc:
             try:
-                ok &= "Verify return code: 0 (ok)" in output and fingerprint_pem(output) == self.expected
+                expected_mtc = (fingerprint(case.certificate) if case.certificate
+                                else self.expected)
+                ok &= "Verify return code: 0 (ok)" in output and fingerprint_pem(output) == expected_mtc
             except (IndexError, ValueError):
                 ok = False
         if case.certificate:
@@ -215,14 +237,69 @@ class LocalAcceptance:
                 process.wait(timeout=5)
             session.unlink(missing_ok=True)
 
-    def serve_cases(self, name, certificate, cases, directives="", tickets=False):
+    def serve_cases(self, name, certificate, cases, directives="", tickets=False,
+                    additional_certificates=None):
         pairs = [(self.fallback, self.args.fixture_key)]
         if certificate:
             pairs.append((certificate, self.args.fixture_key))
+        for additional_certificate in additional_certificates or []:
+            pairs.append((additional_certificate, self.args.fixture_key))
         with isolated_nginx(self.runtime / name, self.runner, self.args.hostname, pairs,
                             directives=directives, tickets=tickets) as port:
             for case in cases:
                 self.probe(port, case)
+
+    def landmark_cases(self):
+        if self.landmark_cert is None:
+            return
+
+        required_environment = ["MTC_CA_ID", "MTC_LOG", "MTC_LANDMARKS", "MTC_SUBTREES"]
+        missing = [name for name in required_environment if not os.environ.get(name)]
+        if missing:
+            raise RuntimeError("landmark integration requires " + ", ".join(missing))
+
+        ca_id = os.environ["MTC_CA_ID"]
+        log_number = os.environ["MTC_LOG"]
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", ca_id) or not re.fullmatch(r"[1-9][0-9]*", log_number):
+            raise ValueError("MTC_CA_ID and MTC_LOG must be decimal OID components")
+
+        current_landmarks = Path(os.environ["MTC_LANDMARKS"]).resolve()
+        current_subtrees = Path(os.environ["MTC_SUBTREES"]).resolve()
+        stale_landmarks = self.runtime / "stale-landmarks.txt"
+        stale_subtrees = self.runtime / "stale-subtrees.txt"
+        stale_landmarks.write_text("0\n0 0\n")
+        stale_subtrees.write_text("")
+
+        def trust_options(landmarks, subtrees):
+            return ["-mtc_landmarks", f"{ca_id}:{log_number}:{landmarks}",
+                    "-mtc_subtrees", str(subtrees)]
+
+        def serve_with_value(name, value, landmarks, subtrees, expected_certificate):
+            had_previous = self.landmark_variable_name in os.environ
+            previous = os.environ.get(self.landmark_variable_name)
+            if value is None:
+                os.environ.pop(self.landmark_variable_name, None)
+            else:
+                os.environ[self.landmark_variable_name] = value
+            try:
+                probe = Probe(name, self.strict + trust_options(landmarks, subtrees),
+                              True, "mc128-local", True, certificate=expected_certificate)
+                self.serve_cases(name, self.fixture, [probe],
+                                 additional_certificates=[self.landmark_cert])
+            finally:
+                if had_previous:
+                    os.environ[self.landmark_variable_name] = previous
+                else:
+                    os.environ.pop(self.landmark_variable_name, None)
+
+        serve_with_value("landmark-current", "1", current_landmarks, current_subtrees,
+                         self.landmark_cert)
+        serve_with_value("landmark-stale-fallback", "1", stale_landmarks, stale_subtrees,
+                         self.fixture)
+        serve_with_value("landmark-missing-fallback", None, current_landmarks,
+                         current_subtrees, self.fixture)
+        serve_with_value("landmark-invalid-fallback", "not-a-number", current_landmarks,
+                         current_subtrees, self.fixture)
 
     def tls_cases(self):
         args, strict = self.args, self.strict
@@ -241,6 +318,7 @@ class LocalAcceptance:
         self.serve_cases("traditional", None, [Probe("mtc-trust-rejects-traditional",
                         strict, marker="self-signed certificate")])
         self.serve_cases("bad-proof", self.bad_proof, [Probe("invalid-proof", strict, marker=crypto_error)])
+        self.landmark_cases()
         if args.early_data:
             self.serve_cases("tickets-on-early-data-off", self.fixture,
                             [Probe("tickets-enabled", strict, True, "mc128-local", True,
@@ -323,6 +401,8 @@ def main():
     add_path_mapping_arguments(parser)
     parser.add_argument("--library-dir", required=True)
     parser.add_argument("--fixture-cert", type=Path, required=True)
+    parser.add_argument("--landmark-cert", type=Path,
+                        help="optional landmark-relative fixture; enables four landmark selection cases")
     parser.add_argument("--additional-cert", type=Path, action="append", default=[],
                         help="additional certificate using --fixture-key (manual mode only; repeatable)")
     parser.add_argument("--fixture-key", type=Path, required=True)
@@ -334,7 +414,7 @@ def main():
     args = parser.parse_args()
     validate_path_mapping(parser, args)
     if args.manual:
-        if any([args.client, args.ca, args.output, args.early_data]):
+        if any([args.client, args.ca, args.output, args.early_data, args.landmark_cert]):
             parser.error("--manual does not use automated test options")
     else:
         if args.port is not None:
@@ -349,7 +429,7 @@ def main():
     if not valid_hostname(args.hostname):
         parser.error("invalid DNS hostname")
     for value in [args.library_dir, args.fixture_cert, args.fixture_key, args.ca, args.runtime_dir,
-                  *args.additional_cert]:
+                  args.landmark_cert, *args.additional_cert]:
         if value is not None:
             safe_config_value(value)
     if args.manual:
