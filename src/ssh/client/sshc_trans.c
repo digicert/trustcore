@@ -449,9 +449,9 @@ static SSHC_hostKeySuiteInfo mHostKeySuites[] =
 #endif/* ((defined(__ENABLE_DIGICERT_SSH_X509V3_SIGN_SUPPORT__)) && (defined(__ENABLE_DIGICERT_SSH_X509V3_RFC_6187_SUPPORT__))) */
 
 #ifdef __ENABLE_DIGICERT_PQC__
-    { (sbyte *)"ssh-mldsa44",                11, (sbyte *)"ssh-mldsa44",                11, CERT_STORE_AUTH_TYPE_QS,     0, CERT_STORE_IDENTITY_TYPE_NAKED, SSHC_TRANS_parseRawQsKeyBlob,     SSHC_TRANS_verifyQsSignature },
-    { (sbyte *)"ssh-mldsa65",                11, (sbyte *)"ssh-mldsa65",                11, CERT_STORE_AUTH_TYPE_QS,     0, CERT_STORE_IDENTITY_TYPE_NAKED, SSHC_TRANS_parseRawQsKeyBlob,     SSHC_TRANS_verifyQsSignature },
-    { (sbyte *)"ssh-mldsa87",                11, (sbyte *)"ssh-mldsa87",                11, CERT_STORE_AUTH_TYPE_QS,     0, CERT_STORE_IDENTITY_TYPE_NAKED, SSHC_TRANS_parseRawQsKeyBlob,     SSHC_TRANS_verifyQsSignature },
+    { (sbyte *)"ssh-mldsa-44",               12, (sbyte *)"ssh-mldsa-44",               12, CERT_STORE_AUTH_TYPE_QS,     0, CERT_STORE_IDENTITY_TYPE_NAKED, SSHC_TRANS_parseRawQsKeyBlob,     SSHC_TRANS_verifyQsSignature },
+    { (sbyte *)"ssh-mldsa-65",               12, (sbyte *)"ssh-mldsa-65",               12, CERT_STORE_AUTH_TYPE_QS,     0, CERT_STORE_IDENTITY_TYPE_NAKED, SSHC_TRANS_parseRawQsKeyBlob,     SSHC_TRANS_verifyQsSignature },
+    { (sbyte *)"ssh-mldsa-87",               12, (sbyte *)"ssh-mldsa-87",               12, CERT_STORE_AUTH_TYPE_QS,     0, CERT_STORE_IDENTITY_TYPE_NAKED, SSHC_TRANS_parseRawQsKeyBlob,     SSHC_TRANS_verifyQsSignature },
 #endif
 #ifdef __ENABLE_DIGICERT_PQC_COMPOSITE__
 #if (!defined(__DISABLE_DIGICERT_ECC_P256__) && !defined(__DISABLE_DIGICERT_SHA256__))

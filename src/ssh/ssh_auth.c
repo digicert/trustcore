@@ -261,10 +261,10 @@ static authPubKeyDescr mAuthPubKeyMethods[] =
 
     /* PQC */
 #if (defined(__ENABLE_DIGICERT_PQC__))
-    { (sbyte *)"ssh-mldsa44",               &ssh_mldsa44_signature, &ssh_mldsa44_signature, CERT_STORE_AUTH_TYPE_QS, 0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED },
-    { (sbyte *)"ssh-mldsa65",               &ssh_mldsa65_signature, &ssh_mldsa65_signature, CERT_STORE_AUTH_TYPE_QS, 0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED },
-    { (sbyte *)"ssh-mldsa87",               &ssh_mldsa87_signature, &ssh_mldsa87_signature, CERT_STORE_AUTH_TYPE_QS, 0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED },
-#endif /* __ENABLE_DIGICERT_PQC__ */ 
+    { (sbyte *)"ssh-mldsa-44",              &ssh_mldsa44_signature, &ssh_mldsa44_signature, CERT_STORE_AUTH_TYPE_QS, 0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED },
+    { (sbyte *)"ssh-mldsa-65",              &ssh_mldsa65_signature, &ssh_mldsa65_signature, CERT_STORE_AUTH_TYPE_QS, 0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED },
+    { (sbyte *)"ssh-mldsa-87",              &ssh_mldsa87_signature, &ssh_mldsa87_signature, CERT_STORE_AUTH_TYPE_QS, 0, 0, 0, CERT_STORE_IDENTITY_TYPE_NAKED },
+#endif /* __ENABLE_DIGICERT_PQC__ */
 
     /* COMPOSITE */
 #if (defined(__ENABLE_DIGICERT_PQC_COMPOSITE__))

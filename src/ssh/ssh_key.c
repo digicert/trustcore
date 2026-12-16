@@ -1005,13 +1005,13 @@ static MSTATUS SSH_KEY_getKeySshStringBuffer(ubyte4 keyType, ubyte4 curveId, uby
             switch (qsAlgId)
             { 
                 case cid_PQC_MLDSA_44:
-                    (void) DIGI_MEMCPY(pAlgoBuffer + 4, (ubyte *) "mldsa44", DIGI_STRLEN("mldsa44"));
+                    (void) DIGI_MEMCPY(pAlgoBuffer + 4, (ubyte *) "mldsa-44", DIGI_STRLEN("mldsa-44"));
                     break;
                 case cid_PQC_MLDSA_65:
-                    (void) DIGI_MEMCPY(pAlgoBuffer + 4, (ubyte *) "mldsa65", DIGI_STRLEN("mldsa65"));
+                    (void) DIGI_MEMCPY(pAlgoBuffer + 4, (ubyte *) "mldsa-65", DIGI_STRLEN("mldsa-65"));
                     break;
                 case cid_PQC_MLDSA_87:
-                    (void) DIGI_MEMCPY(pAlgoBuffer + 4, (ubyte *) "mldsa87", DIGI_STRLEN("mldsa87"));
+                    (void) DIGI_MEMCPY(pAlgoBuffer + 4, (ubyte *) "mldsa-87", DIGI_STRLEN("mldsa-87"));
                     break;
                 default:
                     status = ERR_BAD_KEY_TYPE;
@@ -1515,9 +1515,9 @@ SSH_KEY_sshParseAuthPublicKey(sbyte* pKeyBlob, ubyte4 keyBlobLength,
         (ubyte *) "ecdsa-sha2-nistp521",
         (ubyte *) "ssh-ed25519",
 #ifdef __ENABLE_DIGICERT_PQC__
-        (ubyte *) "ssh-mldsa44",
-        (ubyte *) "ssh-mldsa65",
-        (ubyte *) "ssh-mldsa87",
+        (ubyte *) "ssh-mldsa-44",
+        (ubyte *) "ssh-mldsa-65",
+        (ubyte *) "ssh-mldsa-87",
 #endif
 #ifdef __ENABLE_DIGICERT_PQC_COMPOSITE__
         (ubyte *) "ssh-mldsa44-es256",
