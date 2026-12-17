@@ -341,15 +341,11 @@ set(CI_EXAMPLE_HEADER "")
 set(CI_EXAMPLE_FILE ${CMAKE_BINARY_DIR}/ci_example_macros.h)
 if(ENABLE_CI_EXAMPLE)
   set(CI_EXAMPLE_HEADER ${CI_EXAMPLE_FILE})
-  if("STATIC" STREQUAL "${LIB_TYPE}")
-    set(CRYPTOINTERFACE_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libcryptointerface.a)
-  else()
-    set(CRYPTOINTERFACE_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libcryptointerface.so)
-  endif()
   add_custom_target(overwrite_for_ci_example
     COMMAND ${CMAKE_COMMAND} -E copy ${CI_EXAMPLE_HEADER} ${MOPTIONS_CUSTOM_CI_EXAMPLE_FILE}
-    DEPENDS ${CI_EXAMPLE_HEADER} ${CRYPTOINTERFACE_DEPENDENCY}
+    DEPENDS ${CI_EXAMPLE_HEADER}
   )
+  add_dependencies(overwrite_for_ci_example ${_core_lib_targets})
 endif()
 
 # SSH client library
@@ -469,6 +465,27 @@ endif()
 if(ENABLE_MQTT_CLIENT AND ENABLE_MQTT_UNITTEST)
     add_subdirectory(projects/mqtt_testunit)
 endif()
+
+# These libraries link through files copied to lib/, so declare their target
+# ordering explicitly for clean parallel builds.
+function(add_dependencies_if_targets target)
+  if(TARGET ${target})
+    foreach(dependency IN LISTS ARGN)
+      if(TARGET ${dependency})
+        add_dependencies(${target} ${dependency})
+      endif()
+    endforeach()
+  endif()
+endfunction()
+
+add_dependencies_if_targets(common platform)
+add_dependencies_if_targets(asn1 common)
+add_dependencies_if_targets(initialize platform common)
+add_dependencies_if_targets(nanocap asn1 common)
+add_dependencies_if_targets(nanocrypto asn1 platform common)
+add_dependencies_if_targets(cryptointerface nanocap nanocrypto asn1 common)
+add_dependencies_if_targets(nanocert cryptointerface nanocrypto asn1 common initialize nanocap)
+add_dependencies_if_targets(nanossl nanocert cryptointerface nanocrypto asn1 common initialize nanocap platform)
 
 # Samples must be build after the project libraries
 

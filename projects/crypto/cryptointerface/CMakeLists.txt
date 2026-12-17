@@ -107,14 +107,19 @@ if("SHARED" STREQUAL "${LIB_TYPE}")
       COMMAND ${CMAKE_COMMAND} -E copy
           $<TARGET_FILE:${PROJECT_NAME}>
           "${LIB_DIR}")
-    set(ASN1_LIB "${LIB_DIR}/libasn1.so")
-    set(COMMON_LIB "${LIB_DIR}/libcommon.so")
+    set(ASN1_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}asn1${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(COMMON_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}common${CMAKE_SHARED_LIBRARY_SUFFIX}")
     if(CM_ENABLE_MBED)
-      set(NANOCRYPTO_LIB "${LIB_DIR}/libcryptomw.so")
+      set(NANOCRYPTO_LIB
+          "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}cryptomw${CMAKE_SHARED_LIBRARY_SUFFIX}")
     else()
-      set(NANOCRYPTO_LIB "${LIB_DIR}/libnanocrypto.so")
+      set(NANOCRYPTO_LIB
+          "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}nanocrypto${CMAKE_SHARED_LIBRARY_SUFFIX}")
     endif()
-    set(NANOCAP_LIB "${LIB_DIR}/libnanocap.so")
+    set(NANOCAP_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}nanocap${CMAKE_SHARED_LIBRARY_SUFFIX}")
   else()
     # Get the full path to our base libraries
     # Note: If library is not found, variable will be empty.

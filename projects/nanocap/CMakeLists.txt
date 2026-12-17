@@ -203,8 +203,10 @@ if("SHARED" STREQUAL "${LIB_TYPE}")
       set(COMMON_LIB "${LIB_DIR}/common.lib")
       set(ASN1_LIB "${LIB_DIR}/asn1.lib")
     else()
-      set(COMMON_LIB "${LIB_DIR}/libcommon.so")
-      set(ASN1_LIB "${LIB_DIR}/libasn1.so")
+      set(COMMON_LIB
+          "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}common${CMAKE_SHARED_LIBRARY_SUFFIX}")
+      set(ASN1_LIB
+          "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}asn1${CMAKE_SHARED_LIBRARY_SUFFIX}")
     endif()
   else()
     locate_lib(COMMON_LIB common)

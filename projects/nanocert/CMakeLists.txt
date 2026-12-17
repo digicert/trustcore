@@ -694,18 +694,25 @@ if("SHARED" STREQUAL "${LIB_TYPE}")
       endif()
       set(INITIALIZE_LIB "${LIB_DIR}/initialize.lib")
     else()
-      set(ASN1_LIB "${LIB_DIR}/libasn1.so")
-      set(COMMON_LIB "${LIB_DIR}/libcommon.so")
+      set(ASN1_LIB
+          "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}asn1${CMAKE_SHARED_LIBRARY_SUFFIX}")
+      set(COMMON_LIB
+          "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}common${CMAKE_SHARED_LIBRARY_SUFFIX}")
       if(CM_ENABLE_EXPORT_ED)
-          set(CRYPTO_MW_LIB "${LIB_DIR}/libcryptomw.so")
+          set(CRYPTO_MW_LIB
+              "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}cryptomw${CMAKE_SHARED_LIBRARY_SUFFIX}")
       else()
-          set(NANOCRYPTO_LIB "${LIB_DIR}/libnanocrypto.so")
+          set(NANOCRYPTO_LIB
+              "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}nanocrypto${CMAKE_SHARED_LIBRARY_SUFFIX}")
       endif()
       if(NOT CM_DISABLE_CI)
-        set(CRYPTOINTERFACE_LIB "${LIB_DIR}/libcryptointerface.so")
-        set(NANOCAP_LIB "${LIB_DIR}/libnanocap.so")
+        set(CRYPTOINTERFACE_LIB
+            "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}cryptointerface${CMAKE_SHARED_LIBRARY_SUFFIX}")
+        set(NANOCAP_LIB
+            "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}nanocap${CMAKE_SHARED_LIBRARY_SUFFIX}")
       endif()
-      set(INITIALIZE_LIB "${LIB_DIR}/libinitialize.so")
+      set(INITIALIZE_LIB
+          "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}initialize${CMAKE_SHARED_LIBRARY_SUFFIX}")
     endif()
   else()
     # Get the full path of our base libraries.

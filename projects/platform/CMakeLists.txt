@@ -190,6 +190,25 @@ else()
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/mss_sources.txt" MSS_SOURCES)
 endif()
 
+if(APPLE AND BUILD_FOR_OSI)
+  list(REMOVE_ITEM MSS_SOURCES
+    MSS_SRC_DIR/platform/linux_rtos.c
+    MSS_SRC_DIR/platform/linux_tcp_async.c
+    MSS_SRC_DIR/platform/linux_tcp.c
+    MSS_SRC_DIR/platform/linux_udp.c
+    MSS_SRC_DIR/platform/linux_fmgmt.c
+    MSS_SRC_DIR/platform/linux_signal.c
+    MSS_SRC_DIR/platform/linux_term.c
+  )
+  list(APPEND MSS_SOURCES
+    MSS_SRC_DIR/platform/osx_rtos.c
+    MSS_SRC_DIR/platform/osx_tcp_async.c
+    MSS_SRC_DIR/platform/osx_tcp.c
+    MSS_SRC_DIR/platform/osx_udp.c
+    MSS_SRC_DIR/platform/osx_fmgmt.c
+  )
+endif()
+
 if(CM_ENABLE_PROCESS)
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/mss_process_sources.txt" PROCESS_SOURCES)
   set(MSS_SOURCES ${MSS_SOURCES} ${PROCESS_SOURCES})
@@ -279,6 +298,7 @@ if(UNIX AND NOT ANDROID)
   if("${CM_TARGET_PLATFORM}" MATCHES "qnx-x86" OR "${CM_TARGET_PLATFORM}" MATCHES "qnx-6-5-x86")
   else()
     # thread apis are available in libc itself for Android
-    target_link_libraries(${PROJECT_NAME} pthread)
+    find_package(Threads REQUIRED)
+    target_link_libraries(${PROJECT_NAME} Threads::Threads)
   endif()
 endif()
