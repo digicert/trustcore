@@ -41,6 +41,7 @@ function show_usage
   echo "   --build-info      - Capture build information"
   echo "   --arg-parser      - Compile APIs used for argument parsing"
   echo "   --common-utils    - Build with common_utils code"
+  echo "   --dtls            - Build with timer, circular queue and networking APIs needed by DTLS"
   echo "   --version-string  - Semantic version string for build"
   echo "   --cmake-opt       - Use this parameter to pass extra CMAKE parameters."
   echo "                        exa: --cmake-opt -D<MACRO>=<VALUE>"
@@ -224,6 +225,10 @@ do
         --common-utils)
             BUILD_OPTIONS+=" -DCM_ENABLE_COMMON_UTILS=ON"
             echo "Building with common utils enabled..."
+            ;;
+        --dtls)
+            BUILD_OPTIONS+=" -DCM_ENABLE_DTLS=ON"
+            echo "Building with DTLS support APIs..."
             ;;
         --vlong-const)
             BUILD_OPTIONS+=" -DCM_ENABLE_VLONG_CONST=ON"
