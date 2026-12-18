@@ -77,7 +77,6 @@ jobs:
       uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       with:
         repository: digicert/mocn-qa-m-products
-        ref: DTM-17544-resolve-openssl-dtls-build-error-dtls-opensource-customer-req
         token: ${{ secrets.MY_SECRET_TOKEN }}
         path: mocn-qa-m-products
         persist-credentials: false
