@@ -20,6 +20,8 @@ LOG_MODULE_DECLARE(trustedge, LOG_LEVEL_DBG);
 #endif
 
 #include "../common/moptions.h"
+#include <stdarg.h>
+
 #ifdef __RTOS_LINUX__
 #include <time.h>
 #include <unistd.h>

@@ -117,11 +117,16 @@ if("SHARED" STREQUAL "${LIB_TYPE}")
       COMMAND ${CMAKE_COMMAND} -E copy
           $<TARGET_FILE:${PROJECT_NAME}>
           "${LIB_DIR}")
-    set(ASN1_LIB "${LIB_DIR}/libasn1.so")
-    set(PLATFORM_LIB "${LIB_DIR}/libplatform.so")
-    set(COMMON_LIB "${LIB_DIR}/libcommon.so")
-    set(CRYPTO_INTERFACE_LIB "${LIB_DIR}/libcryptointerface.so")
-    set(NANOCAP_LIB "${LIB_DIR}/libnanocap.so")
+    set(ASN1_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}asn1${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(PLATFORM_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}platform${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(COMMON_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}common${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(CRYPTO_INTERFACE_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}cryptointerface${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(NANOCAP_LIB
+        "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}nanocap${CMAKE_SHARED_LIBRARY_SUFFIX}")
   else()
     # Dependent libraries for libnanocrypto
     locate_lib(ASN1_LIB asn1)

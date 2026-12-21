@@ -21,6 +21,14 @@ set(CMAKE_BUILD_RPATH "${LIB_DIR}")
 set(SAMPLE_BIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../samples/bin")
 set(SAMPLE_FILE_PATH "${SAMPLE_BIN_DIR}/crypto_interface_example")
 
+if(WIN32)
+  set(CI_LIBRARY_PREFIX "${CMAKE_IMPORT_LIBRARY_PREFIX}")
+  set(CI_LIBRARY_SUFFIX "${CMAKE_IMPORT_LIBRARY_SUFFIX}")
+else()
+  set(CI_LIBRARY_PREFIX "${CMAKE_SHARED_LIBRARY_PREFIX}")
+  set(CI_LIBRARY_SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}")
+endif()
+
 set(INCLUDE_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/crypto_interface/example"
     )
@@ -50,27 +58,44 @@ set(SOURCE_FILES
 
 add_executable(crypto_interface_example ${SOURCE_FILES})
 
-set(ASN1_LIB             "${LIB_DIR}/libasn1.so")
-set(COMMON_LIB           "${LIB_DIR}/libcommon.so")
-set(INITIALIZE_LIB       "${LIB_DIR}/libinitialize.so")
-set(PLATFORM_LIB         "${LIB_DIR}/libplatform.so")
-set(NANOCRYPTO_LIB       "${LIB_DIR}/libnanocrypto.so")
-set(NANOCAP_LIB          "${LIB_DIR}/libnanocap.so")
-set(CRYPTO_INTERFACE_LIB "${LIB_DIR}/libcryptointerface.so")
-set(NANOCERT_LIB         "${LIB_DIR}/libnanocert.so")
-set(NANOSSL_LIB          "${LIB_DIR}/libnanossl.so")
-set(CERT_ENROLL_LIB      "${LIB_DIR}/libcert_enroll.so")
+set(ASN1_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}asn1${CI_LIBRARY_SUFFIX}")
+set(COMMON_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}common${CI_LIBRARY_SUFFIX}")
+set(INITIALIZE_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}initialize${CI_LIBRARY_SUFFIX}")
+set(PLATFORM_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}platform${CI_LIBRARY_SUFFIX}")
+set(NANOCRYPTO_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}nanocrypto${CI_LIBRARY_SUFFIX}")
+set(NANOCAP_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}nanocap${CI_LIBRARY_SUFFIX}")
+set(CRYPTO_INTERFACE_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}cryptointerface${CI_LIBRARY_SUFFIX}")
+set(NANOCERT_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}nanocert${CI_LIBRARY_SUFFIX}")
+set(NANOSSL_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}nanossl${CI_LIBRARY_SUFFIX}")
+set(CERT_ENROLL_LIB
+    "${LIB_DIR}/${CI_LIBRARY_PREFIX}cert_enroll${CI_LIBRARY_SUFFIX}")
 
 if(CM_ENABLE_TAP)
-  set(NANOTAP2_COMMON_LIB "${LIB_DIR}/libnanotap2_common.so")
-  set(NANOTAP2_CONFIGPARSER_LIB "${LIB_DIR}/libnanotap2_configparser.so")
-  set(NANOTAP2_LIB "${LIB_DIR}/libnanotap2.so")
+  set(NANOTAP2_COMMON_LIB
+      "${LIB_DIR}/${CI_LIBRARY_PREFIX}nanotap2_common${CI_LIBRARY_SUFFIX}")
+  set(NANOTAP2_CONFIGPARSER_LIB
+      "${LIB_DIR}/${CI_LIBRARY_PREFIX}nanotap2_configparser${CI_LIBRARY_SUFFIX}")
+  set(NANOTAP2_LIB
+      "${LIB_DIR}/${CI_LIBRARY_PREFIX}nanotap2${CI_LIBRARY_SUFFIX}")
   if(ENABLE_PKCS11_SOFTHSM OR ENABLE_PKCS11_TEE)
-    set(SMP_LIB "${LIB_DIR}/libsmppkcs11.so")
-    set(TPM2_LIB "${LIB_DIR}/libtpm2.so")
+    set(SMP_LIB
+        "${LIB_DIR}/${CI_LIBRARY_PREFIX}smppkcs11${CI_LIBRARY_SUFFIX}")
+    set(TPM2_LIB
+        "${LIB_DIR}/${CI_LIBRARY_PREFIX}tpm2${CI_LIBRARY_SUFFIX}")
   elseif(ENABLE_TPM2)
-    set(SMP_LIB "${LIB_DIR}/libsmptpm2.so")
-    set(TPM2_LIB "${LIB_DIR}/libtpm2.so")
+    set(SMP_LIB
+        "${LIB_DIR}/${CI_LIBRARY_PREFIX}smptpm2${CI_LIBRARY_SUFFIX}")
+    set(TPM2_LIB
+        "${LIB_DIR}/${CI_LIBRARY_PREFIX}tpm2${CI_LIBRARY_SUFFIX}")
   endif()
 
   target_link_libraries(crypto_interface_example PRIVATE
