@@ -350,6 +350,11 @@ goto:EOF
         set BUILD_OPTIONS=%BUILD_OPTIONS% -DCM_ENABLE_COMMON_UTILS=ON
         goto next
     )
+    if "%~1" == "--dtls" (
+        echo Building with DTLS support APIs...
+        set BUILD_OPTIONS=%BUILD_OPTIONS% -DCM_ENABLE_DTLS=ON
+        goto next
+    )
     if "%~1" == "--absolute-path" (
         echo Building with absolute path enabled...
         set BUILD_OPTIONS=%BUILD_OPTIONS% -DCM_ENABLE_ABSOLUTE_PATH=ON
@@ -495,6 +500,7 @@ EXIT /B %RET_VAL%
     echo    --build-info      - Capture build information.
     echo    --arg-parser      - Compile APIs used for argument parsing.
     echo    --common-utils    - Build with common_utils code.
+    echo    --dtls            - Build with timer, circular queue and networking APIs needed by DTLS.
     echo    --version-string  - Semantic version string for build.
     echo    --cmake-opt       - Use this parameter to pass extra CMAKE parameters.
     echo    --absolute-path   - Build with absolute path enabled.

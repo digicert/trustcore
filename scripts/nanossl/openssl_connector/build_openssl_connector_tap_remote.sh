@@ -321,7 +321,7 @@ echo "***************************************************************"
 for pass in first second
 do
     cd ${MSS_PROJECTS_DIR}/platform && ./build.sh $BUILD_OPTIONS $FIPS_OPTION
-    cd ${MSS_PROJECTS_DIR}/common && ./build.sh $BUILD_OPTIONS $FIPS_OPTION $URI_OPTION
+    cd ${MSS_PROJECTS_DIR}/common && ./build.sh $BUILD_OPTIONS $FIPS_OPTION $URI_OPTION $DTLS_OPTION
     cd ${MSS_PROJECTS_DIR}/asn1 && ./build.sh $BUILD_OPTIONS $DISABLE_PQC_OPT
     cd ${MSS_PROJECTS_DIR}/initialize && ./build.sh $BUILD_OPTIONS $CUSTOM_ENTROPY_OPTION
     cd ${MSS_PROJECTS_DIR}/nanocap && ./build.sh $BUILD_OPTIONS

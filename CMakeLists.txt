@@ -38,6 +38,13 @@ option(ENABLE_EST_UNITTEST "Enable EST Unit Test" OFF)
 option(CM_ENABLE_SSL               "Enable SSL library build" ON)
 option(CM_ENABLE_SSL_MAUTH_SUPPORT "Enable Mutual Authentication" OFF)
 option(CM_ENABLE_SSL_OCSP          "Enable OCSP support" OFF)
+
+# DTLS build options
+option(ENABLE_DTLS "Build DTLS Client and Server." OFF)
+if(ENABLE_DTLS)
+  set(CM_ENABLE_SSL ON CACHE BOOL "Build with SSL." FORCE)
+  set(CM_ENABLE_DTLS ON CACHE BOOL "Build with DTLS." FORCE)
+endif()
 if(CM_ENABLE_SSL_OCSP)
   set(CM_ENABLE_URI ON CACHE BOOL "Build with URI support." FORCE)
   set(CM_ENABLE_OCSP ON CACHE BOOL "Build with OCSP support." FORCE)
@@ -114,7 +121,8 @@ endif()
 if(ENABLE_CI_EXAMPLE OR ENABLE_SSH_CLIENT OR ENABLE_SSH_SERVER
     OR ENABLE_MQTT_CLIENT OR ENABLE_WEBSOCKET_SUPPORT OR ENABLE_NANOROOT
     OR ENABLE_PKCS11_SOFTHSM OR ENABLE_PKCS11_TEE OR ENABLE_TPM2
-    OR ENABLE_TAP_API_EXAMPLE OR ENABLE_SCEP OR ENABLE_EST OR ENABLE_NANOSEC)
+    OR ENABLE_TAP_API_EXAMPLE OR ENABLE_SCEP OR ENABLE_EST OR ENABLE_NANOSEC
+    OR ENABLE_DTLS)
   set(_SSL_DEFAULT_DISABLED ON)
 else()
   set(_SSL_DEFAULT_DISABLED OFF)
@@ -168,13 +176,14 @@ if(
     AND NOT ENABLE_SCEP
     AND NOT ENABLE_EST
     AND NOT ENABLE_NANOSEC
+    AND NOT ENABLE_DTLS
     AND DISABLE_SSL_CLIENT
     AND DISABLE_SSL_SERVER
 )
   message(FATAL_ERROR
     "No modules enabled. Please enable at least one of: ENABLE_CI_EXAMPLE, ENABLE_SSH_CLIENT, ENABLE_SSH_SERVER, "
     "ENABLE_MQTT_CLIENT, ENABLE_WEBSOCKET_SUPPORT, ENABLE_NANOROOT, ENABLE_PKCS11_SOFTHSM, ENABLE_PKCS11_TEE, "
-    "ENABLE_TPM2, ENABLE_TAP_API_EXAMPLE, ENABLE_SCEP, ENABLE_EST, ENABLE_NANOSEC, "
+    "ENABLE_TPM2, ENABLE_TAP_API_EXAMPLE, ENABLE_SCEP, ENABLE_EST, ENABLE_NANOSEC, ENABLE_DTLS, "
     "(set DISABLE_SSL_CLIENT and/or DISABLE_SSL_SERVER to OFF)")
 endif()
 
@@ -216,6 +225,8 @@ set(MOPTIONS_CUSTOM_SSH_CLIENT_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_cust
 set(MOPTIONS_CUSTOM_SSL_SERVER_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_ssl_server.h)
 set(MOPTIONS_CUSTOM_SSL_CLIENT_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_ssl_client.h)
 set(MOPTIONS_CUSTOM_MQTT_CLIENT_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_mqtt_client.h)
+set(MOPTIONS_CUSTOM_DTLS_SERVER_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_dtls_server.h)
+set(MOPTIONS_CUSTOM_DTLS_CLIENT_FILE ${CMAKE_SOURCE_DIR}/src/common/moptions_custom_dtls_client.h)
 
 set(CM_ENABLE_SERVER_CERT_AUTH ${ENABLE_SSH_SERVER_CERT_AUTH} CACHE BOOL "Enable SSH server certificate authentication" FORCE)
 set(CM_ENABLE_CLIENT_CERT_AUTH ${ENABLE_SSH_CLIENT_CERT_AUTH} CACHE BOOL "Enable SSH client certificate authentication" FORCE)
@@ -423,6 +434,32 @@ if(NOT DISABLE_SSL_SERVER)
   )
 endif()
 
+# DTLS client and server
+set(DTLS_CLIENT_HEADER "")
+set(DTLS_CLIENT_FILE ${CMAKE_BINARY_DIR}/dtls_client_macros.h)
+set(DTLS_SERVER_HEADER "")
+set(DTLS_SERVER_FILE ${CMAKE_BINARY_DIR}/dtls_server_macros.h)
+if(ENABLE_DTLS)
+  set(DTLS_CLIENT_HEADER ${DTLS_CLIENT_FILE})
+  set(DTLS_SERVER_HEADER ${DTLS_SERVER_FILE})
+
+  if("STATIC" STREQUAL "${LIB_TYPE}")
+    set(NANOSSL_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanossl.a)
+  else()
+    set(NANOSSL_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanossl.so)
+  endif()
+
+  add_custom_target(overwrite_for_dtls_client
+    COMMAND ${CMAKE_COMMAND} -E copy ${DTLS_CLIENT_HEADER} ${MOPTIONS_CUSTOM_DTLS_CLIENT_FILE}
+    DEPENDS ${DTLS_CLIENT_HEADER} ${NANOSSL_DEPENDENCY}
+  )
+
+  add_custom_target(overwrite_for_dtls_server
+    COMMAND ${CMAKE_COMMAND} -E copy ${DTLS_SERVER_HEADER} ${MOPTIONS_CUSTOM_DTLS_SERVER_FILE}
+    DEPENDS ${DTLS_SERVER_HEADER} ${NANOSSL_DEPENDENCY}
+  )
+endif()
+
 if(ENABLE_WEBSOCKET_SUPPORT)
   if("STATIC" STREQUAL "${LIB_TYPE}")
     set(NANOWS_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanows.a)
@@ -514,6 +551,24 @@ if(NOT DISABLE_SSL_SERVER)
     add_subdirectory(samples/ssl_server)
     add_dependencies(ssl_server overwrite_for_ssl_server)
     target_compile_definitions(ssl_server PUBLIC -DMOPTIONS_CUSTOM_HEADER="${MOPTIONS_CUSTOM_SSL_SERVER_FILE}")
+  endif()
+endif()
+
+# DTLS client sample
+if(ENABLE_DTLS)
+  if(BUILD_SAMPLES)
+    add_subdirectory(samples/dtls_client)
+    add_dependencies(dtls_client overwrite_for_dtls_client)
+    target_compile_definitions(dtls_client PUBLIC -DMOPTIONS_CUSTOM_HEADER="${MOPTIONS_CUSTOM_DTLS_CLIENT_FILE}")
+  endif()
+endif()
+
+# DTLS server sample
+if(ENABLE_DTLS)
+  if(BUILD_SAMPLES)
+    add_subdirectory(samples/dtls_server)
+    add_dependencies(dtls_server overwrite_for_dtls_server)
+    target_compile_definitions(dtls_server PUBLIC -DMOPTIONS_CUSTOM_HEADER="${MOPTIONS_CUSTOM_DTLS_SERVER_FILE}")
   endif()
 endif()
 
@@ -630,12 +685,14 @@ set(_MACRO_OUTPUTS
     ${MQTT_CLIENT_HEADER}
     ${SSL_SERVER_HEADER}
     ${SSL_CLIENT_HEADER}
+    ${DTLS_SERVER_HEADER}
+    ${DTLS_CLIENT_HEADER}
 )
 if(_MACRO_OUTPUTS)
   add_custom_command(
       OUTPUT ${_MACRO_OUTPUTS}
       COMMAND ${CMAKE_COMMAND} -E echo "Generating macros from compile_commands.json"
-      COMMAND ${Python3_EXECUTABLE} ${MACRO_SCRIPT} ${COMPILE_COMMANDS_JSON} ${ALL_EXAMPLE_FILE} ${CI_EXAMPLE_FILE} ${SSH_SERVER_FILE} ${SSH_CLIENT_FILE} ${MQTT_CLIENT_FILE} ${SSL_SERVER_FILE} ${SSL_CLIENT_FILE}
+      COMMAND ${Python3_EXECUTABLE} ${MACRO_SCRIPT} ${COMPILE_COMMANDS_JSON} ${ALL_EXAMPLE_FILE} ${CI_EXAMPLE_FILE} ${SSH_SERVER_FILE} ${SSH_CLIENT_FILE} ${MQTT_CLIENT_FILE} ${SSL_SERVER_FILE} ${SSL_CLIENT_FILE} ${DTLS_SERVER_FILE} ${DTLS_CLIENT_FILE}
       DEPENDS ${COMPILE_COMMANDS_JSON} ${MACRO_SCRIPT}
       COMMENT "Extracting macros from compile_commands.json"
   )

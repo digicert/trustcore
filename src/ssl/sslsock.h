@@ -39,6 +39,15 @@ extern "C" {
 #define IS_SSL_SYNC(X)          (1)
 #endif
 
+/* RFC 9147 section 5: a DTLS 1.3 server must not echo the client's legacy_session_id.
+ * Define __ENABLE_DIGICERT_DTLS13_ECHO_LEGACY_SESSION_ID__ only to interoperate with
+ * wolfSSL <= 5.6.x DTLS 1.3 clients, which still require the echo on resumption. */
+#ifdef __ENABLE_DIGICERT_DTLS13_ECHO_LEGACY_SESSION_ID__
+#define DTLS13_SESSION_ID_ECHO_LEN(len)     (len)
+#else
+#define DTLS13_SESSION_ID_ECHO_LEN(len)     (0)
+#endif
+
 #define CONNECT_DISABLED        0
 #define CONNECT_CLOSED          1
 #define CONNECT_NEGOTIATE       2

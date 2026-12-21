@@ -1624,9 +1624,6 @@ if (CM_BUILD_DTLS_CLIENT)
     buildflags(${TARGET_DIR} ${EXTRA_DEFINITIONS} MOCANA_FLAGS)
     message("MOCANA_FLAGS = ${MOCANA_FLAGS}")
 
-    set(includelist "${CMAKE_CURRENT_SOURCE_DIR}/dtls_client/mss_includes.txt")
-    set(srclist "${CMAKE_CURRENT_SOURCE_DIR}/dtls_client/mss_sources.txt")
-
     if (CM_ENABLE_TAP_LOCAL)
 
         set(libraryLists ${INITIALIZE_LIB} ${NANODTLS_CLIENT_LIB}
@@ -1642,32 +1639,57 @@ if (CM_BUILD_DTLS_CLIENT)
       set(libraryLists ${libraryLists} ${LIBMSS_LIB})
     endif()
 
+    # adding mss include directories listed in mss_includes.txt
+    file(STRINGS "${TARGET_DIR}/mss_includes.txt" MSS_INCLUDES)
+    string(REGEX REPLACE "MSS_SRC_DIR/" "${MSS_SRC_DIR}/" MSS_INCLUDES "${MSS_INCLUDES}")
+    if(BUILD_FOR_OSI OR USE_OSI_PATH)
+      string(REGEX REPLACE "EXAMPLE_DIR" "../samples/common/" MSS_INCLUDES "${MSS_INCLUDES}")
+    else()
+      string(REGEX REPLACE "EXAMPLE_DIR" "examples" MSS_INCLUDES "${MSS_INCLUDES}")
+    endif()
+
+    include_directories("." ${MSS_INCLUDES})
+
+    message("${TARGET_NAME} includes")
+    message("----------------")
+    foreach(dir ${MSS_INCLUDES})
+        message(${dir})
+    endforeach()
+
+    file(STRINGS "${TARGET_DIR}/mss_sources.txt" MSS_SOURCES)
+    if (NOT WIN32)
+      if(BUILD_FOR_OSI OR USE_OSI_PATH)
+        set(MSS_SOURCES ${MSS_SOURCES} "MSS_SRC_DIR/../samples/common/digicert_example.c")
+      else()
+        set(MSS_SOURCES ${MSS_SOURCES} "MSS_SRC_DIR/examples/mocana_example.c")
+      endif()
+    endif()
+
+    if(CM_ENABLE_FIPS)
+      if(BUILD_FOR_OSI OR USE_OSI_PATH)
+        set(MSS_SOURCES ${MSS_SOURCES} "MSS_SRC_DIR/../samples/common/fips_utils.c")
+      else()
+        set(MSS_SOURCES ${MSS_SOURCES} "MSS_SRC_DIR/examples/fips_utils.c")
+      endif()
+    endif()
+
+    string(REGEX REPLACE "MSS_SRC_DIR/" "${MSS_SRC_DIR}/" MSS_SOURCES "${MSS_SOURCES}")
+    if(BUILD_FOR_OSI OR USE_OSI_PATH)
+      string(REGEX REPLACE "EXAMPLE_DIR/" "../samples/common/" MSS_SOURCES "${MSS_SOURCES}")
+      string(REGEX REPLACE "DTLS_CLIENT_DIR/" "../samples/dtls_client/src/" MSS_SOURCES "${MSS_SOURCES}")
+    else()
+      string(REGEX REPLACE "EXAMPLE_DIR/" "examples/" MSS_SOURCES "${MSS_SOURCES}")
+      string(REGEX REPLACE "DTLS_CLIENT_DIR/" "examples/" MSS_SOURCES "${MSS_SOURCES}")
+    endif()
+
+    message("mss sources")
+    message("-----------")
+    foreach(file ${MSS_SOURCES})
+        message(${file})
+    endforeach()
+
     if(CM_ENABLE_MONOLITHIC_BUILD)
-        set(MSS_INCLUDES "" )
-        foreach(include_file ${includelist})
-        # adding mss include directories listed in mss_includes.txt
-            file(STRINGS "${include_file}" INCLUDE_FOLDER)
-            string(REGEX REPLACE "MSS_SRC_DIR/" "${MSS_SRC_DIR}/" INCLUDE_FOLDER "${INCLUDE_FOLDER}")
-            string(REGEX REPLACE "EXAMPLE_DIR" "examples" INCLUDE_FOLDER "${INCLUDE_FOLDER}")
-            set(MSS_INCLUDES ${MSS_INCLUDES} ${INCLUDE_FOLDER} )
-        endforeach()
-
-        include_directories("." ${MSS_INCLUDES})
-        message("${TARGET_NAME} includes")
-        message("----------------")
-        foreach(dir ${MSS_INCLUDES})
-            message(${dir})
-        endforeach()
-
         set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${MSS_DIR}/bin_static")
-
-        set(MSS_SOURCES "")
-        foreach(src_files ${srclist})
-            # adding src files listed in mss_sources
-            file(STRINGS "${src_files}" SRC_FILES)
-            string(REGEX REPLACE "MSS_SRC_DIR/" "${MSS_SRC_DIR}/" SRC_FILES "${SRC_FILES}")
-            set(MSS_SOURCES ${MSS_SOURCES} ${SRC_FILES} )
-        endforeach()
 
         link_directories("${MSS_DIR}/bin_static")
 
@@ -1679,8 +1701,13 @@ if (CM_BUILD_DTLS_CLIENT)
             target_link_libraries(${TARGET_NAME} PUBLIC nanodtls_client nanocap nanocert initialize nanocrypto cryptointerface nanocap nanocrypto asn1 platform common pthread)
         endif()
     else()
-        buildexecutable(${LIB_TYPE} ${TARGET_NAME} "${includelist}" "${srclist}" ${MSS_SRC_DIR}
-                ${NSSL_BUILD_DIR} "ssl-client" ${MSS_BIN_DIR} ${libraryLists})
+        add_executable(${TARGET_NAME} "${MSS_SOURCES}")
+
+        if(UNIX AND NOT ANDROID)
+            set(libraryLists ${libraryLists} pthread)
+        endif()
+
+        target_link_libraries(${TARGET_NAME} ${libraryLists})
     endif()
 
     # adding mocana flags
@@ -1690,7 +1717,17 @@ if (CM_BUILD_DTLS_CLIENT)
         target_compile_definitions(${TARGET_NAME}   PRIVATE "${MOCANA_FLAGS}")
     endif()
 
-    move_to_bin(${TARGET_NAME})
+    if(BUILD_FOR_OSI)
+        # Open-source layout: shared libraries live in lib/, sample executables in samples/bin/
+        set(SAMPLE_BIN_DIR "${MSS_DIR}/samples/bin")
+        add_custom_command(
+            TARGET ${TARGET_NAME}
+            POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${SAMPLE_BIN_DIR}
+            COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${TARGET_NAME}> ${SAMPLE_BIN_DIR}/${TARGET_NAME})
+    else()
+        move_to_bin(${TARGET_NAME})
+    endif()
 endif()
 
 ########################################################################
@@ -1702,9 +1739,6 @@ if (CM_BUILD_DTLS_SERVER)
     set(TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/dtls_server")
 
     set(TARGET_NAME dtls_server)
-
-    set(includelist "${CMAKE_CURRENT_SOURCE_DIR}/dtls_server/mss_includes.txt")
-    set(srclist "${CMAKE_CURRENT_SOURCE_DIR}/dtls_server/mss_sources.txt")
 
     set(MOCANA_FLAGS "")
     buildflags(${TARGET_DIR} ${EXTRA_DEFINITIONS} MOCANA_FLAGS)
@@ -1725,45 +1759,75 @@ if (CM_BUILD_DTLS_SERVER)
       set(libraryLists ${libraryLists} ${LIBMSS_LIB})
     endif()
 
+    # adding mss include directories listed in mss_includes.txt
+    file(STRINGS "${TARGET_DIR}/mss_includes.txt" MSS_INCLUDES)
+    string(REGEX REPLACE "MSS_SRC_DIR/" "${MSS_SRC_DIR}/" MSS_INCLUDES "${MSS_INCLUDES}")
+    if(BUILD_FOR_OSI OR USE_OSI_PATH)
+      string(REGEX REPLACE "EXAMPLE_DIR" "../samples/common/" MSS_INCLUDES "${MSS_INCLUDES}")
+    else()
+      string(REGEX REPLACE "EXAMPLE_DIR" "examples" MSS_INCLUDES "${MSS_INCLUDES}")
+    endif()
+
+    include_directories("." ${MSS_INCLUDES})
+
+    message("${TARGET_NAME} includes")
+    message("----------------")
+    foreach(dir ${MSS_INCLUDES})
+        message(${dir})
+    endforeach()
+
+    file(STRINGS "${TARGET_DIR}/mss_sources.txt" MSS_SOURCES)
+    if (NOT WIN32)
+      if(BUILD_FOR_OSI OR USE_OSI_PATH)
+        set(MSS_SOURCES ${MSS_SOURCES} "MSS_SRC_DIR/../samples/common/digicert_example.c")
+      else()
+        set(MSS_SOURCES ${MSS_SOURCES} "MSS_SRC_DIR/examples/mocana_example.c")
+      endif()
+    endif()
+
+    if(CM_ENABLE_FIPS)
+      if(BUILD_FOR_OSI OR USE_OSI_PATH)
+        set(MSS_SOURCES ${MSS_SOURCES} "MSS_SRC_DIR/../samples/common/fips_utils.c")
+      else()
+        set(MSS_SOURCES ${MSS_SOURCES} "MSS_SRC_DIR/examples/fips_utils.c")
+      endif()
+    endif()
+
+    string(REGEX REPLACE "MSS_SRC_DIR/" "${MSS_SRC_DIR}/" MSS_SOURCES "${MSS_SOURCES}")
+    if(BUILD_FOR_OSI OR USE_OSI_PATH)
+      string(REGEX REPLACE "EXAMPLE_DIR/" "../samples/common/" MSS_SOURCES "${MSS_SOURCES}")
+      string(REGEX REPLACE "DTLS_SERVER_DIR/" "../samples/dtls_server/src/" MSS_SOURCES "${MSS_SOURCES}")
+    else()
+      string(REGEX REPLACE "EXAMPLE_DIR/" "examples/" MSS_SOURCES "${MSS_SOURCES}")
+      string(REGEX REPLACE "DTLS_SERVER_DIR/" "examples/" MSS_SOURCES "${MSS_SOURCES}")
+    endif()
+
+    message("mss sources")
+    message("-----------")
+    foreach(file ${MSS_SOURCES})
+        message(${file})
+    endforeach()
+
     if(CM_ENABLE_MONOLITHIC_BUILD)
-        set(MSS_INCLUDES "" )
-        foreach(include_file ${includelist})
-        # adding mss include directories listed in mss_includes.txt
-            file(STRINGS "${include_file}" INCLUDE_FOLDER)
-            string(REGEX REPLACE "MSS_SRC_DIR/" "${MSS_SRC_DIR}/" INCLUDE_FOLDER "${INCLUDE_FOLDER}")
-            string(REGEX REPLACE "EXAMPLE_DIR" "examples" INCLUDE_FOLDER "${INCLUDE_FOLDER}")
-            set(MSS_INCLUDES ${MSS_INCLUDES} ${INCLUDE_FOLDER} )
-        endforeach()
-
-        include_directories("." ${MSS_INCLUDES})
-        message("${TARGET_NAME} includes")
-        message("----------------")
-        foreach(dir ${MSS_INCLUDES})
-            message(${dir})
-        endforeach()
-
         set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${MSS_DIR}/bin_static")
-
-        set(MSS_SOURCES "")
-        foreach(src_files ${srclist})
-            # adding src files listed in mss_sources
-            file(STRINGS "${src_files}" SRC_FILES)
-            string(REGEX REPLACE "MSS_SRC_DIR/" "${MSS_SRC_DIR}/" SRC_FILES "${SRC_FILES}")
-            set(MSS_SOURCES ${MSS_SOURCES} ${SRC_FILES} )
-        endforeach()
 
         link_directories("${MSS_DIR}/bin_static" "${MSS_DIR}/bin")
 
         add_executable(${TARGET_NAME} "${MSS_SOURCES}")
         set_target_properties(${TARGET_NAME} PROPERTIES COMPILE_FLAGS "${MOCANA_FLAGS}")
         if (CM_ENABLE_COMMON_LINK)
-            target_link_libraries(${TARGET_NAME} PUBLIC nanossl nanocap nanocert initialize nanocrypto cryptointerface nanocap nanocrypto asn1 platform common pthread) 
+            target_link_libraries(${TARGET_NAME} PUBLIC nanossl nanocap nanocert initialize nanocrypto cryptointerface nanocap nanocrypto asn1 platform common pthread)
         else()
             target_link_libraries(${TARGET_NAME} PUBLIC nanodtls_server nanocap nanocert initialize nanocrypto cryptointerface nanocap nanocrypto asn1 platform common pthread)
         endif()
     else()
-        buildexecutable(${LIB_TYPE} ${TARGET_NAME} "${includelist}" "${srclist}" ${MSS_SRC_DIR}
-                ${NSSL_BUILD_DIR} "ssl-server" ${MSS_BIN_DIR} ${libraryLists})
+        add_executable(${TARGET_NAME} "${MSS_SOURCES}")
+
+        if(UNIX AND NOT ANDROID)
+            set(libraryLists ${libraryLists} pthread)
+        endif()
+
+        target_link_libraries(${TARGET_NAME} ${libraryLists})
     endif()
 
     # adding mocana flags
@@ -1773,5 +1837,15 @@ if (CM_BUILD_DTLS_SERVER)
         target_compile_definitions(${TARGET_NAME}   PRIVATE "${MOCANA_FLAGS}")
     endif()
 
-    move_to_bin(${TARGET_NAME})
+    if(BUILD_FOR_OSI)
+        # Open-source layout: shared libraries live in lib/, sample executables in samples/bin/
+        set(SAMPLE_BIN_DIR "${MSS_DIR}/samples/bin")
+        add_custom_command(
+            TARGET ${TARGET_NAME}
+            POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${SAMPLE_BIN_DIR}
+            COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${TARGET_NAME}> ${SAMPLE_BIN_DIR}/${TARGET_NAME})
+    else()
+        move_to_bin(${TARGET_NAME})
+    endif()
 endif()
