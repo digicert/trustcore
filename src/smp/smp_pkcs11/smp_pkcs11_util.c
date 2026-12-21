@@ -1045,6 +1045,7 @@ MSTATUS PKCS11_createModuleList(
     CK_RV rVal = CKR_OK;
 
     ubyte4 i = 0;
+    ubyte4 j = 0;
     ubyte4 modCount = 0;
     CK_SLOT_ID_PTR pSlotList = NULL;
     Pkcs11_ModuleList* pModList = NULL;
@@ -1220,9 +1221,9 @@ MSTATUS PKCS11_createModuleList(
 
             #ifdef __ENABLE_DIGICERT_SMP_PKCS11_DUMP_MODULE_IDS__
                     DB_PRINT("Slot %d moduleidstr: ", i);
-                    for (i = 0; i < SHA256_HASH_LENGTH; i++)
+                    for (j = 0; j < SHA256_HASH_LENGTH; j++)
                     {
-                        DB_PRINT("%02x", serialNumber[i]);
+                        DB_PRINT("%02x", serialNumber[j]);
                     }
                     DB_PRINT("\n");
             #endif
@@ -1239,20 +1240,24 @@ MSTATUS PKCS11_createModuleList(
                     }
                     if (cmpResult)
                     {
-                        DB_PRINT("%s.%d Module ID string check failed, device module id string "
-					             "does not match one in configuration file\n\n", __FUNCTION__, __LINE__);
+                        /* stderr rather than DB_PRINT so it is visible without the debug console. */
+                        (void) fprintf(stderr, "ERROR: PKCS11 module %d: moduleidstr in the configuration "
+                                       "file does not match the device in slot %u.\n",
+                                       (int) pGemConfig->moduleId, (unsigned) i);
 
-                        DB_PRINT("Slot %d moduleidstr: ", i);
-                        for (i = 0; i < SHA256_HASH_LENGTH; i++)  /* ok to re-use i */
+                        (void) fprintf(stderr, "  Configured moduleidstr : ");
+                        for (j = 0; j < sizeof(pGemConfig->deviceModuleIdStr); j++)
                         {
-                            DB_PRINT("%02x", serialNumber[i]);
+                            (void) fprintf(stderr, "%02x", pGemConfig->deviceModuleIdStr[j]);
                         }
-                        DB_PRINT("\n\nModule Id %d DeviceID string set to => ", pGemConfig->moduleId);
-                        for(i = 0; i < sizeof(pGemConfig->deviceModuleIdStr); i++)
+                        (void) fprintf(stderr, "\n  Expected moduleidstr   : ");
+                        for (j = 0; j < SHA256_HASH_LENGTH; j++)
                         {
-                            DB_PRINT("%02x", pGemConfig->deviceModuleIdStr[i]);
+                            (void) fprintf(stderr, "%02x", serialNumber[j]);
                         }
-                        DB_PRINT("\n");
+                        (void) fprintf(stderr, "\n  Update moduleidstr for module %d in the configuration "
+                                       "file to the expected value.\n", (int) pGemConfig->moduleId);
+                        status = ERR_INVALID_INPUT;
                         goto exit;
                     }
 
