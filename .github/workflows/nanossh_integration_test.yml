@@ -30,7 +30,9 @@ jobs:
         sudo apt-get install -y build-essential libssl-dev libpam0g-dev zlib1g-dev
         mkdir -p "$HOME/openssh-test" && cd "$HOME/openssh-test"
         VER=10.6p2
+        SHA256=9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b
         curl -fLO "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$VER.tar.gz"
+        echo "$SHA256  openssh-$VER.tar.gz" | sha256sum -c -
         tar -xzf openssh-$VER.tar.gz && cd openssh-$VER
         ./configure --prefix="$HOME/openssh-test/install-$VER" --with-privsep-path="$HOME/openssh-test/install-$VER/var/empty" --with-pam
         make -j2 ssh sshd sshd-auth sshd-session ssh-keygen
