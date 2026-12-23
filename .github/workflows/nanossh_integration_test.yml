@@ -45,7 +45,6 @@ jobs:
       with:
         repository: digicert/mocn-qa-m-products
         token: ${{ secrets.MY_SECRET_TOKEN }}
-        ref: DTM-11838-nanossh-vs-openssh-hybrid-mldsa-testcases
         path: mocn-qa-m-products
         persist-credentials: false
         fetch-depth: 1
