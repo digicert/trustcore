@@ -289,7 +289,6 @@ static size_t digiprov_get_gp_rand_entropy(PROV_DRBG *drbg, unsigned char **pout
     *pout = pEnt; pEnt = NULL;
 
 exit:
-
     return bytes_needed;
 }
 #endif /* __ENABLE_DIGICERT_USE_GP_RAND_ENTROPY__ */
@@ -507,7 +506,7 @@ static void digiprov_cleanup_entropy(PROV_DRBG *drbg, unsigned char *out, size_t
     } else if (drbg->parent_clear_seed != NULL) {
         if (!digiprov_drbg_lock_parent(drbg))
             return;
-        drbg->parent_clear_seed(drbg, out, outlen);
+        drbg->parent_clear_seed(drbg->parent, out, outlen);
         digiprov_drbg_unlock_parent(drbg);
     }
 }
@@ -522,8 +521,10 @@ typedef struct prov_drbg_nonce_global_st {
 static size_t prov_drbg_get_nonce(PROV_DRBG *drbg, unsigned char **pout,
                                   size_t min_len, size_t max_len)
 {
+#ifndef __RTOS_WIN32__
     size_t ret = 0, n;
     unsigned char *buf = NULL;
+#endif
     OSSL_LIB_CTX *libctx = ossl_prov_ctx_get0_libctx(drbg->provctx);
     PROV_DRBG_NONCE_GLOBAL *dngbl
         = ossl_lib_ctx_get_data(libctx, OSSL_LIB_CTX_DRBG_NONCE_INDEX);
@@ -535,6 +536,7 @@ static size_t prov_drbg_get_nonce(PROV_DRBG *drbg, unsigned char **pout,
     if (dngbl == NULL)
         return 0;
 
+#ifndef __RTOS_WIN32__
     if (drbg->parent != NULL && drbg->parent_nonce != NULL) {
         n = drbg->parent_nonce(drbg->parent, NULL, 0, drbg->min_noncelen,
                                drbg->max_noncelen);
@@ -550,6 +552,7 @@ static size_t prov_drbg_get_nonce(PROV_DRBG *drbg, unsigned char **pout,
             OPENSSL_free(buf);
         }
     }
+#endif
 
     /* Use the built in nonce source plus some of our specifics */
     DIGI_MEMSET((ubyte *) &data, 0, sizeof(data));
@@ -557,8 +560,19 @@ static size_t prov_drbg_get_nonce(PROV_DRBG *drbg, unsigned char **pout,
     if (!CRYPTO_atomic_add(&dngbl->rand_nonce_count, 1, &data.count,
                            dngbl->rand_nonce_lock))
         return 0;
+#ifdef __RTOS_WIN32__
+    /*
+     * ossl_prov_get_nonce() prefers the user nonce callback, which re-enters
+     * RAND_GLOBAL while libcrypto holds its write lock to create the primary
+     * DRBG and self-deadlocks on Windows SRW locks. The DigiCert provider is
+     * built into libcrypto, so use libcrypto's system nonce source directly.
+     */
+    return ossl_rand_get_nonce(libctx, pout, min_len, max_len,
+                               &data, sizeof(data));
+#else
     return ossl_prov_get_nonce(drbg->provctx, pout, min_len, max_len,
                                &data, sizeof(data));
+#endif
 }
 #endif /* PROV_RAND_GET_RANDOM_NONCE */
 
@@ -598,6 +612,53 @@ int digiprov_prov_drbg_instantiate(PROV_DRBG *drbg, unsigned int strength,
     drbg->state = EVP_RAND_STATE_ERROR;
 
     if (drbg->min_noncelen > 0) {
+#ifdef __RTOS_WIN32__
+        /*
+         * OpenSSL exposes a core parent_nonce callback through the seed-source
+         * parent while libcrypto constructs its primary DRBG. Calling it
+         * re-enters ossl_rand_get0_seed_noncreating() while RAND_GLOBAL's
+         * write lock is held, causing a self-deadlock on Windows SRW locks.
+         *
+         * A parent callback is valid only with a real parent DRBG.  A root
+         * DigiCert DRBG must obtain its nonce from the provider nonce source
+         * below, which also keeps entropy generation inside DigiCert for
+         * both FIPS and non-FIPS operation.
+         */
+        if (drbg->parent_nonce != NULL) {
+            /*
+             * The core seed-source nonce callback re-enters RAND while the
+             * primary DRBG is being created and RAND_GLOBAL is write-locked.
+             * Use OpenSSL's built-in nonce source instead. Entropy still
+             * comes from the configured parent seed source below.
+             */
+            noncelen = prov_drbg_get_nonce(drbg, &nonce,
+                                          drbg->min_noncelen,
+                                          drbg->max_noncelen);
+            if (noncelen < drbg->min_noncelen
+                    || noncelen > drbg->max_noncelen) {
+                ERR_raise(ERR_LIB_PROV, PROV_R_ERROR_RETRIEVING_NONCE);
+                goto end;
+            }
+        } else if (drbg->parent != NULL) {
+            /*
+             * NIST SP800-90Ar1 section 9.1 says you can combine getting
+             * the entropy and nonce in 1 call by increasing the entropy
+             * with 50% and increasing the minimum length to accommodate
+             * the length of the nonce. We do this in case a nonce is
+             * required and there is no parental nonce capability.
+             *
+             * Do not call the core seed parent's RAND_NONCE callback here.
+             * While libcrypto constructs its primary DRBG it holds the
+             * RAND_GLOBAL write lock; that callback re-enters the same
+             * RAND_GLOBAL through ossl_rand_get0_seed_noncreating() and
+             * self-deadlocks.  Combining entropy and nonce is the prescribed
+             * SP800-90A path and keeps all seed material in DigiCert.
+             */
+            min_entropy += drbg->strength / 2;
+            min_entropylen += drbg->min_noncelen;
+            max_entropylen += drbg->max_noncelen;
+        }
+#else
         if (drbg->parent_nonce != NULL) {
             noncelen = drbg->parent_nonce(drbg->parent, NULL, drbg->strength,
                                           drbg->min_noncelen,
@@ -633,6 +694,7 @@ int digiprov_prov_drbg_instantiate(PROV_DRBG *drbg, unsigned int strength,
             min_entropylen += drbg->min_noncelen;
             max_entropylen += drbg->max_noncelen;
         }
+#endif /* __RTOS_WIN32__ */
 #ifndef PROV_RAND_GET_RANDOM_NONCE
         else { /* parent == NULL */
             noncelen = prov_drbg_get_nonce(drbg, &nonce, drbg->min_noncelen, 
