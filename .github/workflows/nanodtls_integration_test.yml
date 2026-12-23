@@ -1,0 +1,150 @@
+name: "NanoDTLS Integration Tests"
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch: {}
+
+  schedule:
+    - cron: '30 5 * * 3'   # Wednesday 11:00 AM IST
+
+jobs:
+  nanodtls-integration-tests:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Install Dependencies
+      run: |
+        sudo apt update
+        sudo apt install -y cmake python3-pip valgrind libc6-dbg expect psmisc zip unzip autoconf automake libtool dos2unix
+        cmake --version
+        pip3 install --upgrade pip
+        pip3 install psutil
+        pip3 install pexpect
+        pip3 install typing_extensions
+        valgrind --version
+        expect -v
+
+    - name: Prepare thirdparty_app directory
+      run: |
+        mkdir -p ~/thirdparty_app
+
+    - name: Install OpenSSL 1.0.2l
+      run: |
+        cd ~/thirdparty_app
+        wget https://www.openssl.org/source/openssl-1.0.2l.tar.gz
+        tar -xf openssl-1.0.2l.tar.gz
+        cd openssl-1.0.2l
+        ./config
+        make -j$(nproc)
+        sudo make install
+        cd ..
+
+    - name: Install OpenSSL 1.1.1k
+      run: |
+        cd ~/thirdparty_app
+        wget https://www.openssl.org/source/openssl-1.1.1k.tar.gz
+        tar -xf openssl-1.1.1k.tar.gz
+        cd openssl-1.1.1k
+        ./config
+        make -j$(nproc)
+        sudo make install
+        cd ..
+        cd ..
+
+    - name: Install OpenSSL 3.0.7
+      run: |
+        cd ~/thirdparty_app
+        wget https://www.openssl.org/source/openssl-3.0.7.tar.gz
+        tar -xf openssl-3.0.7.tar.gz
+        cd openssl-3.0.7
+        ./config
+        make -j$(nproc)
+        sudo make install
+        cd ..
+
+    - name: Checkout repository
+      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+
+    - name: Checkout mocn-qa-m-products
+      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        repository: digicert/mocn-qa-m-products
+        token: ${{ secrets.MY_SECRET_TOKEN }}
+        path: mocn-qa-m-products
+        persist-credentials: false
+        fetch-depth: 1
+
+    # Latest wolfSSL, kept in the old wolfssl-5.6.3_QA directory name because the test scripts use that path
+    - name: Install wolfSSL (latest)
+      run: |
+        cd ~/thirdparty_app
+        wget -O wolfssl-5.9.4-stable.tar.gz https://github.com/wolfSSL/wolfssl/archive/refs/tags/v5.9.4-stable.tar.gz
+        tar -xf wolfssl-5.9.4-stable.tar.gz
+        mv wolfssl-5.9.4-stable wolfssl-5.6.3_QA
+        cd wolfssl-5.6.3_QA
+        ./autogen.sh
+        ./configure --enable-all --enable-session-ticket --enable-psk --enable-debug --enable-aesccm --enable-dtls-mtu --enable-dtls --enable-dtls13 --enable-postauth --enable-secure-renegotiation --enable-secure-renegotiation-info --disable-intelasm 'CFLAGS=-DSHOW_SECRETS -DWOLFSSL_SSLKEYLOGFILE -DWOLFSSL_DEBUG_TLS'
+        make -j$(nproc)
+        sudo make install
+        sudo ldconfig
+
+    - name: Copy DTLS Test Files
+      run: |
+        ln -sfn $GITHUB_WORKSPACE/mocn-qa-m-products ~/mocn-qa-m-products
+        cp -r $GITHUB_WORKSPACE/mocn-qa-m-products/dtls_test/test_opensource/* .
+        cp $GITHUB_WORKSPACE/mocn-qa-m-products/qa_utils/setup_qa_reports/jenkins_auto_integration/python_integration_test.py .
+        cp $GITHUB_WORKSPACE/mocn-qa-m-products/qa_utils/setup_qa_reports/jenkins_auto_integration/dtls_cap.json .
+        cp -r $GITHUB_WORKSPACE/mocn-qa-m-products/ssl_test/keystore .
+
+    - name: Run NanoDTLS Integration Test
+      env:
+        MOCN_QA_PRODUCTS_DIR: ${{ github.workspace }}/mocn-qa-m-products
+      run: |
+        python3 python_integration_test.py dtls_cap.json
+
+    - name: Upload Valgrind Report Artifact
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: nanodtls_report_valgrind
+        path: report_valgrind.zip
+        retention-days: 5
+        if-no-files-found: ignore
+
+    - name: Cleanup mocn-qa-m-products
+      if: always()
+      run: |
+        rm -f ~/mocn-qa-m-products
+        rm -rf $GITHUB_WORKSPACE/mocn-qa-m-products
+
+    - name: Get Slack User ID
+      if: always()
+      id: slack_map
+      env:
+        GITHUB_USER: ${{ github.actor }}
+        SLACK_USER_MAP: ${{ vars.SLACK_USER_MAP_JSON }}
+      run: |
+        SLACK_USER_ID=$(echo "$SLACK_USER_MAP" | jq -r --arg user "$GITHUB_USER" '.[$user] // ""')
+        echo "GitHub User: $GITHUB_USER"
+        echo "slack_user_id=$SLACK_USER_ID" >> $GITHUB_OUTPUT
+
+    - name: Send Slack notification (Failure)
+      if: always() && (failure() || cancelled())
+      env:
+        SLACK_USER_ID: ${{ steps.slack_map.outputs.slack_user_id }}
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      run: |
+        if [ -n "$SLACK_USER_ID" ]; then
+          MENTION="<@$SLACK_USER_ID>"
+        else
+          MENTION="${GITHUB_ACTOR}"
+        fi
+        if [ "$GITHUB_REF_NAME" = "main" ]; then
+          MESSAGE="NanoDTLS Integration Test failed on branch \`${GITHUB_REF_NAME}\`\nRun: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+        else
+          MESSAGE="NanoDTLS Integration Test failed on branch \`${GITHUB_REF_NAME}\`\nTriggered by: ${MENTION}\nRun: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+        fi
+        curl -X POST -H 'Content-type: application/json' --data "{\"text\": \"${MESSAGE}\"}" "$SLACK_WEBHOOK_URL"
