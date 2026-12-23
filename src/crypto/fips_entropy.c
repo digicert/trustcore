@@ -47,13 +47,23 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
+#include <sys/types.h>
+#ifdef __RTOS_WIN32__
+#include <windows.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
+#else
 #include <unistd.h>
 #include <sys/stat.h>
 #include <fcntl.h>
-#include <errno.h>
-#include <sys/types.h>
+#endif
 
-#ifdef __ENABLE_DIGICERT_FIPS_JITTERENTROPY_LKM__
+#if defined(__RTOS_WIN32__)
+/* No /dev/urandom on Windows; use the OS CNG generator as the entropy input. */
+#define FIPS_ENTROPY_FROM_WIN_RNG
+#define ENTROPY_SRC_STRING "WINDOWS_BCRYPT"
+#elif defined(__ENABLE_DIGICERT_FIPS_JITTERENTROPY_LKM__)
 #define FIPS_ENTROPY_FROM_FD
 #define ENTROPY_SRC_STRING "JENT_KCAPI"
 #else
@@ -158,6 +168,7 @@ exit:
 }
 #endif /* __ENABLE_DIGICERT_FIPS_JITTERENTROPY_LKM__ */
 
+#ifndef __RTOS_WIN32__
 static MSTATUS
 FD_ENT_openFileDescriptor(int *outFd, const char **pSrc)
 {
@@ -280,6 +291,22 @@ FD_ENT_readFromFileDescriptor(int fd, const char* src, ubyte4 retry_limit, ubyte
 exit:
     return status;
 }
+#endif /* !__RTOS_WIN32__ */
+
+#ifdef FIPS_ENTROPY_FROM_WIN_RNG
+static MSTATUS
+WIN_ENT_readEntropy(ubyte *pData, ubyte4 outLen)
+{
+    if (NULL == pData)
+        return ERR_NULL_POINTER;
+
+    if (0 != BCryptGenRandom(NULL, (PUCHAR) pData, (ULONG) outLen,
+                             BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+        return ERR_FILE_READ_FAILED;
+
+    return OK;
+}
+#endif /* FIPS_ENTROPY_FROM_WIN_RNG */
 
 /*------------------------------------------------------------------*/
 /* Internal JENT-Lib related functions */
@@ -487,6 +514,12 @@ FIPS_ENTROPY_initExternalEntropy(FIPS_ENTROPY_ctx* pCtx, ubyte4 retries_allowed)
    pCtx->retries_allowed = retries_allowed;
 #endif
 
+#ifdef FIPS_ENTROPY_FROM_WIN_RNG
+   MOC_UNUSED(retries_allowed);
+   pCtx->entropySrc = fips_ent_src;
+   status = OK;
+#endif
+
 #ifdef __ENABLE_DIGICERT_FIPS_JITTERENTROPY_LIB__
    status = JL_ENT_allocJEntEntropyLibCtx(&jent_ec_nostir, &src);
    if (OK != status)
@@ -528,6 +561,10 @@ FIPS_ENTROPY_readExternalEntropy(FIPS_ENTROPY_ctx *pCtx, ubyte *pData, ubyte4 ou
     status = FD_ENT_readFromFileDescriptor(pCtx->entropyFd, pCtx->entropySrc, pCtx->retries_allowed,
                                            pData, outLen);
 #endif /* FIPS_ENTROPY_FROM_FD */
+
+#ifdef FIPS_ENTROPY_FROM_WIN_RNG
+    status = WIN_ENT_readEntropy(pData, outLen);
+#endif
 
 #ifdef __ENABLE_DIGICERT_FIPS_JITTERENTROPY_LIB__
 

@@ -68,6 +68,7 @@ To enable the SoT Platform PKCS&nbsp;\#1 convenience API functions, the followin
 #endif
 #include "../crypto/pubcrypto.h"
 #include "../crypto/pkcs1.h"
+#include "../crypto/pkcs1_int.h"
 #include "../harness/harness.h"
 
 /*--------------------------------------------------------------------------*/

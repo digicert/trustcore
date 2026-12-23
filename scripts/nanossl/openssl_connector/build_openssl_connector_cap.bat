@@ -22,6 +22,7 @@ set TAP_OPTION=
 set TAP_TYPE_OPTION=
 set TPM_OPTION=
 set FIPS_OPTION=
+set FIPS_GCM_OPTION=
 set OPENSSL_OPTION=--openssl_1_0_2t
 set OPENSSL_CONFIG_OPTION=enable-mocana-cryptointerface
 set OPENSSL_LIB_OPTION=openssl-1.0.2t
@@ -145,9 +146,9 @@ FOR %%G IN (first second) DO (
 
     if %%G==first (
       if %BUILD_LIBMSS%==1 (
-        pushd "%MSS_PROJECTS_DIR%\fips\libmss"
-        echo Executing: build.bat !DEBUG_OPTIONS! !STATIC_BUILD! !TARGET_ARCH_PARAM!
-        call build.bat --disable-integ-test !DEBUG_OPTIONS! !STATIC_BUILD! !TARGET_ARCH_PARAM!
+        pushd "%MSS_PROJECTS_DIR%\crypto_fips\libmss"
+        echo Executing: build.bat --urandom !DEBUG_OPTIONS! !STATIC_BUILD! !TARGET_ARCH_PARAM!
+        call build.bat --disable-integ-test --urandom !DEBUG_OPTIONS! !STATIC_BUILD! !TARGET_ARCH_PARAM!
         IF ERRORLEVEL 1 EXIT /B !ERRORLEVEL!
         popd
       )
@@ -330,14 +331,14 @@ FOR %%G IN (first second) DO (
                         !FIPS_OPTION! !MAUTH_OPTION! !OPENSSL_OPTION! !TAP_OPTION! ^
                         !TLS13_OPTION! !RSA1024_OPTION! !SHA1_OPTION! !OCSP_OPTION! ^
                         !STRICT_DH_OPTION! !NANOSSL_OSSL_OPTIONS! !STATIC_LIBS! ^
-                        !RSA8K_OPTION! !OSI_OPTION! nanossl
+                        !RSA8K_OPTION! !OSI_OPTION! !FIPS_GCM_OPTION! nanossl
 
     call build.bat !PASS_PARAM! !DEBUG_OPTIONS! !TARGET_ARCH_PARAM! ^
              --suiteb --openssl_shim !DISABLE_PQC! !EXPORT_OPTION! !DTLS_OPTION! !DTLS_SRTP_OPTION! ^
              !FIPS_OPTION! !MAUTH_OPTION! !OPENSSL_OPTION! !TAP_OPTION! ^
              !TLS13_OPTION! !RSA1024_OPTION! !SHA1_OPTION! !OCSP_OPTION! ^
              !STRICT_DH_OPTION! !NANOSSL_OSSL_OPTIONS! !STATIC_LIBS! ^
-             !RSA8K_OPTION! !OSI_OPTION! nanossl
+             !RSA8K_OPTION! !OSI_OPTION! !FIPS_GCM_OPTION! nanossl
     IF ERRORLEVEL 1 EXIT /B !ERRORLEVEL!
     popd
 
@@ -348,13 +349,13 @@ FOR %%G IN (first second) DO (
                         !TARGET_ARCH_PARAM! --suiteb !DISABLE_PQC! !TAP_TYPE_OPTION! ^
                         --openssl_shim !EXPORT_OPTION! !DTLS_OPTION! ^
                         !FIPS_OPTION! !MAUTH_OPTION! !OPENSSL_OPTION! !OCSP_OPTION! ^
-                        !NANOSSL_OSSL_OPTIONS! !STATIC_LIBS! !OSI_OPTION! openssl_shim_lib
+                        !NANOSSL_OSSL_OPTIONS! !STATIC_LIBS! !OSI_OPTION! !FIPS_GCM_OPTION! openssl_shim_lib
 
     call build.bat !PASS_PARAM! !DEBUG_OPTIONS! !REDEFINE_OPTION! ^
              !TARGET_ARCH_PARAM! --suiteb !DISABLE_PQC! !TAP_TYPE_OPTION! ^
              --openssl_shim !EXPORT_OPTION! !DTLS_OPTION! ^
              !FIPS_OPTION! !MAUTH_OPTION! !OPENSSL_OPTION! !OCSP_OPTION! ^
-             !NANOSSL_OSSL_OPTIONS! !STATIC_LIBS! !OSI_OPTION! openssl_shim_lib
+             !NANOSSL_OSSL_OPTIONS! !STATIC_LIBS! !OSI_OPTION! !FIPS_GCM_OPTION! openssl_shim_lib
     IF ERRORLEVEL 1 EXIT /B !ERRORLEVEL!
     popd
 
@@ -472,6 +473,9 @@ EXIT /B %ERRORLEVEL%
         set FIPS_OPTION=%~1
         set IS_FIPS_BUILD=1
         set "OPENSSL_CONFIG_OPTION=!OPENSSL_CONFIG_OPTION! enable-mocana-fips"
+        rem libmss has no 256b AES-GCM, so the provider must use the 4K variant too.
+        set FIPS_GCM_OPTION=--aes-gcm-4k
+        set "OPENSSL_CONFIG_OPTION=!OPENSSL_CONFIG_OPTION! -D__ENABLE_DIGICERT_GCM_4K__"
         goto next
     ) else if "%~1"=="--build-libmss" (
         echo Building libmss...
@@ -854,6 +858,18 @@ EXIT /B %ERRORLEVEL%
         )
     )
 
+    if "%OPENSSL_VER%"=="3" (
+        if "%STATIC_BUILD%"=="--static" (
+            set OPENSSL_CONFIG_OPTION=%OPENSSL_CONFIG_OPTION% no-shared no-module
+        )
+    )
+
+    if "%OPENSSL_VER%"=="3" (
+        if "%STATIC_BUILD%"=="--static" (
+            set OPENSSL_CONFIG_OPTION=%OPENSSL_CONFIG_OPTION% no-shared no-module
+        )
+    )
+
 :validate_args_end
     if %RET_VAL% NEQ %SUCCESS% (
         call:show_usage
@@ -951,6 +967,11 @@ EXIT /B %ERRORLEVEL%
     if ERRORLEVEL 1 (
         echo Executing - mklink %1 %2
         mklink %1 %2
+        if ERRORLEVEL 1 (
+            rem Symlinks need admin rights or Developer Mode on Windows; copy instead.
+            echo mklink failed, copying %2 to %1
+            copy /Y %2 %1 > nul
+        )
     ) else (
         echo Link "%1" already exists
     )
