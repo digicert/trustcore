@@ -115,6 +115,118 @@ static int test_cipher_list_capacity(SSL *ssl)
     return 1;
 }
 
+static int test_context_cipher_list_capacity(const SSL_METHOD *method)
+{
+    const char suite[] = "TLS_AES_128_GCM_SHA256";
+    char suites[(MAX_NUM_CIPHER_IDS + 1) * sizeof(suite)];
+    STACK_OF(SSL_CIPHER) *ciphers, *by_id, *tls13;
+    SSL_CTX *ctx = SSL_CTX_new(method);
+    ubyte2 ids[MAX_NUM_CIPHER_IDS];
+    ubyte4 count;
+    int i, legacy_count, result = 0;
+
+    if (ctx == NULL)
+        return 0;
+
+    ciphers = ctx->cipher_list;
+    by_id = ctx->cipher_list_by_id;
+    tls13 = ctx->tls13_ciphersuites;
+    count = ctx->numCipherIds;
+    memcpy(ids, ctx->cipherIds, sizeof(ids));
+    legacy_count = sk_SSL_CIPHER_num(ciphers) - sk_SSL_CIPHER_num(tls13);
+    if (legacy_count <= 0 || legacy_count >= MAX_NUM_CIPHER_IDS)
+        goto exit;
+
+    suites[0] = '\0';
+    for (i = 0; i <= MAX_NUM_CIPHER_IDS - legacy_count; i++)
+    {
+        if (i != 0)
+            strcat(suites, ":");
+        strcat(suites, suite);
+    }
+
+    if (SSL_CTX_set_ciphersuites(ctx, suites) ||
+        ctx->cipher_list != ciphers || ctx->cipher_list_by_id != by_id ||
+        ctx->tls13_ciphersuites != tls13 || ctx->numCipherIds != count ||
+        memcmp(ids, ctx->cipherIds, sizeof(ids)) != 0)
+        goto exit;
+
+    for (; i <= MAX_NUM_CIPHER_IDS; i++)
+    {
+        strcat(suites, ":");
+        strcat(suites, suite);
+    }
+    ctx->cipher_list = NULL;
+    i = SSL_CTX_set_ciphersuites(ctx, suites);
+    ctx->cipher_list = ciphers;
+    if (i || ctx->tls13_ciphersuites != tls13 ||
+        !SSL_CTX_set_cipher_list(ctx, "ECDHE-RSA-AES128-GCM-SHA256"))
+        goto exit;
+
+    if (!SSL_CTX_set_cipher_list(ctx, ""))
+        goto exit;
+    suites[MAX_NUM_CIPHER_IDS * sizeof(suite) - 1] = '\0';
+    if (!SSL_CTX_set_ciphersuites(ctx, suites) ||
+        ctx->numCipherIds != MAX_NUM_CIPHER_IDS)
+        goto exit;
+    ciphers = ctx->cipher_list;
+    by_id = ctx->cipher_list_by_id;
+    if (SSL_CTX_set_cipher_list(ctx, "ECDHE-RSA-AES128-GCM-SHA256") ||
+        ctx->cipher_list != ciphers || ctx->cipher_list_by_id != by_id ||
+        ctx->numCipherIds != MAX_NUM_CIPHER_IDS)
+        goto exit;
+    result = 1;
+
+exit:
+    SSL_CTX_free(ctx);
+    return result;
+}
+
+static int test_empty_connection_override(const SSL_METHOD *method)
+{
+    SSL_CTX *ctx = SSL_CTX_new(method);
+    SSL *ssl = NULL;
+    size_t written;
+    const char data = 'x';
+    int result = 0;
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+    SSL_CONNECTION *connection;
+#else
+    SSL *connection;
+#endif
+
+    if (ctx == NULL ||
+        !SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256") ||
+        !SSL_CTX_set_cipher_list(ctx, ""))
+        goto exit;
+    ssl = SSL_new(ctx);
+    if (ssl == NULL)
+        goto exit;
+    connection = (void *)ssl;
+
+    if (connection->cipher_list != NULL || ctx->numCipherIds != 1 ||
+        !SSL_set_ciphersuites(ssl, "") ||
+        connection->cipher_list == NULL || connection->numCipherIds != 0 ||
+        sk_SSL_CIPHER_num(SSL_get_ciphers(ssl)) != 0 ||
+        ctx->numCipherIds != 1)
+        goto exit;
+    if (SSL_connect(ssl) != -1 || SSL_connect(ssl) != -1 ||
+        SSL_accept(ssl) != -1 ||
+        SSL_write_early_data(ssl, &data, 1, &written) != 0 ||
+        connection->instance != -1)
+        goto exit;
+    if (!SSL_set_ciphersuites(ssl, "TLS_AES_256_GCM_SHA384") ||
+        connection->numCipherIds != 1 ||
+        !has_cipher_name(SSL_get_ciphers(ssl), "TLS_AES_256_GCM_SHA384"))
+        goto exit;
+    result = 1;
+
+exit:
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    return result;
+}
+
 int main(void)
 {
     const SSL_METHOD *method;
@@ -203,6 +315,9 @@ int main(void)
         goto exit;
 #endif
     if (!test_cipher_list_capacity(ssl))
+        goto exit;
+    if (!test_context_cipher_list_capacity(method) ||
+        !test_empty_connection_override(method))
         goto exit;
     if (SSL_CONF_CTX_finish(cctx) != 1)
         goto exit;

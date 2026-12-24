@@ -14601,6 +14601,12 @@ STACK_OF(SSL_CIPHER) *OSSL_sslCreateCipherList(const SSL_METHOD *ssl_method,
     OSSL_FREE(co_list);      /* Not needed any longer */
     co_list = NULL;
 
+    if (sk_SSL_CIPHER_num(cipherstack) > MAX_NUM_CIPHER_IDS)
+    {
+        sk_SSL_CIPHER_free(cipherstack);
+        return NULL;
+    }
+
     tmp_cipher_list = sk_SSL_CIPHER_dup(cipherstack);
 
     if (tmp_cipher_list == NULL)
@@ -17326,6 +17332,12 @@ extern int SSL_accept(SSL *s)
     ERR_clear_error();
     clear_sys_error();
 
+    if (pS->cipher_list != NULL && pS->numCipherIds == 0)
+    {
+        SSLerr(SSL_F_SSL3_ACCEPT, SSL_R_NO_CIPHERS_AVAILABLE);
+        return -1;
+    }
+
     /* If a shutdown notification was received then don't send or process any data. */
     if (SSL_RECEIVED_SHUTDOWN & pS->orig_s.shutdown)
     {
@@ -17906,6 +17918,12 @@ static int SSL_acceptEx(SSL *s, void *buf, size_t num, size_t *readBytes)
 
     ERR_clear_error();
     clear_sys_error();
+
+    if (pS->cipher_list != NULL && pS->numCipherIds == 0)
+    {
+        SSLerr(SSL_F_SSL3_ACCEPT, SSL_R_NO_CIPHERS_AVAILABLE);
+        return -1;
+    }
 
     /* Initialize myPeerDescr for DTLS */
 #if (defined(__ENABLE_DIGICERT_DTLS_CLIENT__) || defined(__ENABLE_DIGICERT_DTLS_SERVER__))
@@ -22186,8 +22204,9 @@ int SSL_set_ciphersuites(SSL *pSsl, const char *str)
     pS->tls13_ciphersuites = tls13_ciphersuites;
 
     sk = pS->cipher_list_by_id;
-    if (sk == NULL || (pS->numCipherIds = sk_SSL_CIPHER_num(sk)) == 0)
+    if (sk == NULL)
         return 0;
+    pS->numCipherIds = sk_SSL_CIPHER_num(sk);
 
     for (i = 0; i < pS->numCipherIds; i++)
     {
@@ -22205,26 +22224,36 @@ int SSL_set_ciphersuites(SSL *pSsl, const char *str)
 
 int SSL_CTX_set_ciphersuites(SSL_CTX *pCtx, const char *str)
 {
-    STACK_OF(SSL_CIPHER) *sk;
+    STACK_OF(SSL_CIPHER) *sk, *tls13_ciphersuites = NULL;
     ubyte4     i;
     ubyte4 status;
 
     if (NULL == pCtx || NULL == str)
         return 0;
 
-    status = set_ciphersuites(&(pCtx->tls13_ciphersuites), str);
+    status = set_ciphersuites(&tls13_ciphersuites, str);
 
-    if (status && (pCtx->cipher_list != NULL))
+    if (status && sk_SSL_CIPHER_num(tls13_ciphersuites) > MAX_NUM_CIPHER_IDS)
+        status = 0;
+
+    if (status && pCtx->cipher_list != NULL)
     {
         /* We already have a cipher_list, so we need to update it */
         status = update_cipher_list(&pCtx->cipher_list, &pCtx->cipher_list_by_id,
-                                  pCtx->tls13_ciphersuites, NULL);
+                                  tls13_ciphersuites, NULL);
     }
-    else
+
+    if (!status)
     {
-        /* If pCtx->cipher_list is NULL or an error occured then return. */
-        return status;
+        sk_SSL_CIPHER_free(tls13_ciphersuites);
+        return 0;
     }
+
+    sk_SSL_CIPHER_free(pCtx->tls13_ciphersuites);
+    pCtx->tls13_ciphersuites = tls13_ciphersuites;
+
+    if (pCtx->cipher_list == NULL)
+        return 1;
 
     sk = pCtx->cipher_list_by_id;
 
@@ -22335,6 +22364,12 @@ static int SSL_connectEx(SSL *s, ubyte *pEarlyData, ubyte4 earlyDataLen, ubyte4 
 
     ERR_clear_error();
     clear_sys_error();
+
+    if (pS->cipher_list != NULL && pS->numCipherIds == 0)
+    {
+        SSLerr(SSL_F_SSL3_CONNECT, SSL_R_NO_CIPHERS_AVAILABLE);
+        return -1;
+    }
 
     /* Initialize myPeerDescr for DTLS */
 #if (defined(__ENABLE_DIGICERT_DTLS_CLIENT__) || defined(__ENABLE_DIGICERT_DTLS_SERVER__))
@@ -23067,6 +23102,12 @@ extern int SSL_connect(SSL *s)
 
     ERR_clear_error();
     clear_sys_error();
+
+    if (pS->cipher_list != NULL && pS->numCipherIds == 0)
+    {
+        SSLerr(SSL_F_SSL3_CONNECT, SSL_R_NO_CIPHERS_AVAILABLE);
+        return -1;
+    }
 
     /* If a shutdown notification was received then don't send or process any data. */
     if (SSL_RECEIVED_SHUTDOWN & pS->orig_s.shutdown)
