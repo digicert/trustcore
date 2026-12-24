@@ -326,6 +326,7 @@ static int cmd_emptyStub(SSL_CONF_CTX *pCtx, const char *pValue);
 #endif /* __ENABLE_DIGICERT_OPENSSL_LIB_1_1_0__ || __ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__ || __ENABLE_DIGICERT_OPENSSL_LIB_3_0__ || __ENABLE_DIGICERT_OPENSSL_LIB_3_5__ */
 
 static int cmd_CipherString(SSL_CONF_CTX *cctx, const char *value);
+static int cmd_CipherSuites(SSL_CONF_CTX *cctx, const char *value);
 static int cmd_Protocol(SSL_CONF_CTX *cctx, const char *value);
 
 #ifndef OPENSSL_NO_DH
@@ -383,7 +384,7 @@ static const ssl_conf_cmd_tbl ssl_conf_cmds[] = {
 #ifndef OPENSSL_NO_EC
     SSL_CONF_CMD2(ECDHParameters, "named_curve", SSL_CONF_FLAG_SERVER, SSL_CONF_TYPE_STRING),
 #endif
-    SSL_CONF_CMD2(CipherSuites, "ciphersuites", 0, SSL_CONF_TYPE_STRING),
+    SSL_CONF_CMD_STRING(CipherSuites, "ciphersuites", 0),
     SSL_CONF_CMD2(Options, NULL, 0, SSL_CONF_TYPE_STRING),
     SSL_CONF_CMD2(VerifyMode, NULL, 0, SSL_CONF_TYPE_STRING),
     SSL_CONF_CMD2(Certificate, "cert", SSL_CONF_FLAG_CERTIFICATE,
@@ -14707,7 +14708,8 @@ const SSL_CIPHER *SSL_get_current_cipher(const SSL *s)
 
      if(NULL != pS->ssl_ctx)
      {
-        sk = pS->ssl_ctx->cipher_list_by_id;
+        sk = pS->cipher_list_by_id != NULL
+             ? pS->cipher_list_by_id : pS->ssl_ctx->cipher_list_by_id;
 
         if(NULL == sk)
             goto exit;
@@ -21827,38 +21829,59 @@ static int update_cipher_list_by_id(STACK_OF(SSL_CIPHER) **cipher_list_by_id,
 
 static int update_cipher_list(STACK_OF(SSL_CIPHER) **cipher_list,
                               STACK_OF(SSL_CIPHER) **cipher_list_by_id,
-                              STACK_OF(SSL_CIPHER) *tls13_ciphersuites)
+                              STACK_OF(SSL_CIPHER) *tls13_ciphersuites,
+                              STACK_OF(SSL_CIPHER) *default_cipher_list)
 {
     int i;
-    STACK_OF(SSL_CIPHER) *tmp_cipher_list = sk_SSL_CIPHER_dup(*cipher_list);
+    int is_tls13;
+    SSL_CIPHER *cipher;
+    STACK_OF(SSL_CIPHER) *source_cipher_list = *cipher_list;
+    STACK_OF(SSL_CIPHER) *tmp_cipher_list;
+
+    if (source_cipher_list == NULL)
+        source_cipher_list = default_cipher_list;
+    if (source_cipher_list == NULL)
+        return 0;
+
+    tmp_cipher_list = sk_SSL_CIPHER_dup(source_cipher_list);
 
     if (NULL == tmp_cipher_list)
     {
         return 0;
     }
 
-    /*
-     * Delete any existing TLSv1.3 ciphersuites. These are always first in the
-     * list.
-     */
-#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
-    while (sk_SSL_CIPHER_num(tmp_cipher_list) > 0
-           && ((SSL_CIPHER *)sk_SSL_CIPHER_value(tmp_cipher_list, 0))->min_tls
-              == TLS1_3_VERSION)
-        sk_SSL_CIPHER_delete(tmp_cipher_list, 0);
-#else
-    while ( (sk_SSL_CIPHER_num(tmp_cipher_list) > 0 )
-            && (( (SSL_CIPHER *) sk_SSL_CIPHER_value(tmp_cipher_list, 0) )->algorithm_ssl == SSL_TLSV1_3))
+    /* Remove every existing TLSv1.3 suite before adding the replacement list. */
+    for (i = 0; i < sk_SSL_CIPHER_num(tmp_cipher_list);)
     {
-        sk_SSL_CIPHER_delete(tmp_cipher_list, 0);
-    }
+        cipher = (SSL_CIPHER *)sk_SSL_CIPHER_value(tmp_cipher_list, i);
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined (__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+        is_tls13 = (cipher->min_tls == TLS1_3_VERSION);
+#else
+        is_tls13 = (cipher->algorithm_ssl == SSL_TLSV1_3);
 #endif
+        if (is_tls13)
+            sk_SSL_CIPHER_delete(tmp_cipher_list, i);
+        else
+            i++;
+    }
+
+    if (sk_SSL_CIPHER_num(tmp_cipher_list) > MAX_NUM_CIPHER_IDS ||
+        sk_SSL_CIPHER_num(tls13_ciphersuites) >
+            MAX_NUM_CIPHER_IDS - sk_SSL_CIPHER_num(tmp_cipher_list))
+    {
+        sk_SSL_CIPHER_free(tmp_cipher_list);
+        return 0;
+    }
 
     /* Insert the new TLSv1.3 ciphersuites */
     for (i = 0; i < sk_SSL_CIPHER_num(tls13_ciphersuites); i++)
     {
-        sk_SSL_CIPHER_insert(tmp_cipher_list,
-                             sk_SSL_CIPHER_value(tls13_ciphersuites, i), i);
+        if (!sk_SSL_CIPHER_insert(tmp_cipher_list,
+                                  sk_SSL_CIPHER_value(tls13_ciphersuites, i), i))
+        {
+            sk_SSL_CIPHER_free(tmp_cipher_list);
+            return 0;
+        }
     }
 
     if (!update_cipher_list_by_id(cipher_list_by_id, tmp_cipher_list))
@@ -22012,18 +22035,25 @@ static int ciphersuite_cb(const char *elem, int len, void *arg)
     /* Arbitrary sized temp buffer for the cipher name. Should be big enough */
     char name[80];
 
-    if (len > (int)(sizeof(name) - 1))
+    if (elem == NULL || len <= 0)
     {
         return 0;
     }
 
-    memcpy(name, elem, len);
-    name[len] = '\0';
-
-    cipher = ssl3_get_cipher_by_std_name(name);
+    cipher = NULL;
+    if (len <= (int)(sizeof(name) - 1))
+    {
+        memcpy(name, elem, len);
+        name[len] = '\0';
+        cipher = ssl3_get_cipher_by_std_name(name);
+    }
     if (cipher == NULL)
     {
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+        return 1;
+#else
         return 0;
+#endif
     }
 
     if(!sk_SSL_CIPHER_push(ciphersuites, cipher))
@@ -22108,7 +22138,9 @@ static int set_ciphersuites(STACK_OF(SSL_CIPHER) **pCurrciphers, const char *str
     }
 
     /* Parse the list. We explicitly allow an empty list */
-    if (*str != '\0' && !DIGI_CONF_parse_list(str, ':', 1, ciphersuite_cb, pNewciphers))
+    if (*str != '\0'
+        && (!DIGI_CONF_parse_list(str, ':', 1, ciphersuite_cb, pNewciphers)
+            || sk_SSL_CIPHER_num(pNewciphers) == 0))
     {
         sk_SSL_CIPHER_free(pNewciphers);
         return 0;
@@ -22123,14 +22155,52 @@ static int set_ciphersuites(STACK_OF(SSL_CIPHER) **pCurrciphers, const char *str
 
 int SSL_set_ciphersuites(SSL *pSsl, const char *str)
 {
-#if 0
-    if (NULL == pSsl)
-    {
-        return pSsl;
-    }
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+    STACK_OF(SSL_CIPHER) *sk, *tls13_ciphersuites = NULL;
+    ubyte4 i;
+    ubyte4 status;
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+    SSL_CONNECTION *pS = (SSL_CONNECTION *)pSsl;
+#else
+    SSL *pS = pSsl;
 #endif
-    /* not supported */
+
+    if (NULL == pS || NULL == str)
+        return 0;
+
+    status = set_ciphersuites(&tls13_ciphersuites, str);
+    if (status)
+    {
+        status = update_cipher_list(&pS->cipher_list, &pS->cipher_list_by_id,
+                                    tls13_ciphersuites,
+                                    pS->ssl_ctx ? pS->ssl_ctx->cipher_list : NULL);
+    }
+
+    if (!status)
+    {
+        sk_SSL_CIPHER_free(tls13_ciphersuites);
+        return 0;
+    }
+
+    sk_SSL_CIPHER_free(pS->tls13_ciphersuites);
+    pS->tls13_ciphersuites = tls13_ciphersuites;
+
+    sk = pS->cipher_list_by_id;
+    if (sk == NULL || (pS->numCipherIds = sk_SSL_CIPHER_num(sk)) == 0)
+        return 0;
+
+    for (i = 0; i < pS->numCipherIds; i++)
+    {
+        pS->cipherIds[i] =
+            (ubyte2)(((SSL_CIPHER *)sk_SSL_CIPHER_value(sk, i))->id) & 0xFFFF;
+    }
+
+    return status;
+#else
+    (void)pSsl;
+    (void)str;
     return 0;
+#endif
 }
 
 int SSL_CTX_set_ciphersuites(SSL_CTX *pCtx, const char *str)
@@ -22139,14 +22209,8 @@ int SSL_CTX_set_ciphersuites(SSL_CTX *pCtx, const char *str)
     ubyte4     i;
     ubyte4 status;
 
-    if (NULL == pCtx)
+    if (NULL == pCtx || NULL == str)
         return 0;
-
-    if (pCtx->tls13_ciphersuites != NULL)
-    {
-        sk_SSL_CIPHER_free(pCtx->tls13_ciphersuites);
-        pCtx->tls13_ciphersuites = NULL;
-    }
 
     status = set_ciphersuites(&(pCtx->tls13_ciphersuites), str);
 
@@ -22154,7 +22218,7 @@ int SSL_CTX_set_ciphersuites(SSL_CTX *pCtx, const char *str)
     {
         /* We already have a cipher_list, so we need to update it */
         status = update_cipher_list(&pCtx->cipher_list, &pCtx->cipher_list_by_id,
-                                  pCtx->tls13_ciphersuites);
+                                  pCtx->tls13_ciphersuites, NULL);
     }
     else
     {
@@ -26956,6 +27020,12 @@ SSL_free(SSL *s)
         pS->cipher_list = NULL;
     }
 
+    if (NULL != pS->cipher_list_by_id)
+    {
+        sk_SSL_CIPHER_free(pS->cipher_list_by_id);
+        pS->cipher_list_by_id = NULL;
+    }
+
     if (pS->pEccCurves != NULL)
     {
         OSSL_FREE(pS->pEccCurves);
@@ -31408,6 +31478,20 @@ static int cmd_CipherString(SSL_CONF_CTX *cctx, const char *value)
     if (cctx->ssl)
         rv = SSL_set_cipher_list(cctx->ssl, value);
     return rv > 0;
+}
+
+static int cmd_CipherSuites(SSL_CONF_CTX *cctx, const char *value)
+{
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+    int rv = 1;
+    if (cctx->ctx)
+        rv = SSL_CTX_set_ciphersuites(cctx->ctx, value);
+    if (cctx->ssl)
+        rv = SSL_set_ciphersuites(cctx->ssl, value);
+    return rv > 0;
+#else
+    return 0;
+#endif
 }
 
 /*------------------------------------------------------------------*/
