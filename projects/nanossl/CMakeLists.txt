@@ -34,6 +34,7 @@ option(CM_BUILD_OPENSSL_SHIM_LIB         "Enable OPENSSL_SHIM lib."        OFF)
 option(CM_ENABLE_DTLS                    "Enable DTLS."                    OFF)
 option(CM_ENABLE_EXPORT_ED               "Build Export Edition."           OFF)
 option(CM_DISABLE_PQC                    "Disbale Post Quantum Cryptography." OFF)
+option(CM_DISABLE_PQC_SIGNATURE_ALGORITHMS "Disable PQC signature algorithm enforcement." OFF)
 option(CM_ENABLE_PQC_COMPOSITE           "Enable PQC Composite." OFF)
 option(CM_ENABLE_TAP_REMOTE_TCP          "Enable tap remote tcp"           OFF)
 option(CM_ENABLE_SSL_SELF_SIGNED_CERT    "Enable self signed "             OFF)
@@ -267,6 +268,10 @@ endif()
 
 if(NOT CM_DISABLE_PQC)
     add_definitions(" -D__ENABLE_DIGICERT_PQC__ ")
+endif()
+
+if(CM_DISABLE_PQC_SIGNATURE_ALGORITHMS)
+    add_definitions(" -D__DISABLE_DIGICERT_PQC_SIGNATURE_ALGORITHMS__ ")
 endif()
 
 if(CM_ENABLE_PQC_COMPOSITE)

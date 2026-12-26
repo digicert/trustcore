@@ -5866,8 +5866,10 @@ SSL_SOCK_enforcePQCAlgorithm(SSLSocket *pSSLSock)
     ubyte4 i;
     ubyte2 pPQCKeyExchangeList[COUNTOF(gSupportedNamedGroup)] = { 0 };
     ubyte4 pqcKeyExchangeListLength = 0;
+#ifndef __DISABLE_DIGICERT_PQC_SIGNATURE_ALGORITHMS__
     ubyte2 pPQCSignatureAlgorithmList[COUNTOF(gSupportedNamedGroup)] = { 0 };
     ubyte4 pqcSignatureAlgorithmLength = 0;
+#endif /* __DISABLE_DIGICERT_PQC_SIGNATURE_ALGORITHMS__ */
 
     for (i = 0; i < COUNTOF(gSupportedNamedGroup); i++)
     {
@@ -5886,6 +5888,7 @@ SSL_SOCK_enforcePQCAlgorithm(SSLSocket *pSSLSock)
         goto exit;
     }
 
+#ifndef __DISABLE_DIGICERT_PQC_SIGNATURE_ALGORITHMS__
     for (i = 0; i < COUNTOF(gSupportedSignatureAlgorithms); i++)
     {
         if (TLS_EXT_SIG_ALGO_IS_PQC(gSupportedSignatureAlgorithms[i]))
@@ -5898,6 +5901,7 @@ SSL_SOCK_enforcePQCAlgorithm(SSLSocket *pSSLSock)
     status = SSL_SOCK_setCipherAlgorithm(
         pSSLSock, pPQCSignatureAlgorithmList, pqcSignatureAlgorithmLength,
         TLS13_signatureAlgorithms);
+#endif /* __DISABLE_DIGICERT_PQC_SIGNATURE_ALGORITHMS__ */
 
 exit:
 
