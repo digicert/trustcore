@@ -53,6 +53,7 @@ TAP_COMMON_ARG=
 COMMON_ARG=
 CVC_ARG=
 PQC_ARG=" --disable-pqc"
+PQC_SIGNATURE_ARG=
 PQC_COMPOSITE_ARG=
 OQS_ARG=
 OQS_PATH=
@@ -468,6 +469,12 @@ if ! [ -z "${EXPORT_ARG}" ]; then
     fi
 fi
 
+# TrustEdge require_pqc enforces PQC key exchange only, not PQC signature algorithms
+if [ "${PQC_ARG}" == " --pqc" ]; then
+    PQC_SIGNATURE_ARG=" --cmake-opt -DCM_DISABLE_PQC_SIGNATURE_ALGORITHMS=ON"
+    echo "Building with PQC key exchange enabled and PQC signature algorithm enforcement disabled"
+fi
+
 # Build libraries
 if [ ${NO_REBUILD} -eq 0 ]; then
     cd ${MSS_PROJECTS_DIR}/common && ./clean.sh && ./build.sh ${MEM_PROFILE_ARG} ${TAP_COMMON_ARG} ${COMMON_ARG} $BUILD_OPTIONS $COMMON_BUILD_OPTIONS ${VERSION_STRING}
@@ -503,9 +510,9 @@ if [ ${NO_REBUILD} -eq 0 ]; then
                 cd ${MSS_PROJECTS_DIR}/smp_nanoroot && ./clean.sh && ./build.sh --libtype static $BUILD_OPTIONS --suiteb
             fi
         fi
-        cd ${MSS_PROJECTS_DIR}/nanossl && ./clean.sh && ./build.sh $BUILD_OPTIONS ${EXPORT_ARG} $NANOSSL_BUILD_OPTIONS ${GCM_OPT} --ocsp nanossl --mauth ${PQC_ARG} ${PQC_COMPOSITE_ARG} ${OQS_ARG} ${PROXY_ARG}
+        cd ${MSS_PROJECTS_DIR}/nanossl && ./clean.sh && ./build.sh $BUILD_OPTIONS ${EXPORT_ARG} $NANOSSL_BUILD_OPTIONS ${GCM_OPT} --ocsp nanossl --mauth ${PQC_ARG} ${PQC_COMPOSITE_ARG} ${OQS_ARG} ${PROXY_ARG} ${PQC_SIGNATURE_ARG}
     else
-        cd ${MSS_PROJECTS_DIR}/nanossl && ./clean.sh && ./build.sh $BUILD_OPTIONS ${EXPORT_ARG} $NANOSSL_BUILD_OPTIONS ${GCM_OPT} nanossl ${PQC_ARG} ${PQC_COMPOSITE_ARG} ${OQS_ARG} ${PROXY_ARG}
+        cd ${MSS_PROJECTS_DIR}/nanossl && ./clean.sh && ./build.sh $BUILD_OPTIONS ${EXPORT_ARG} $NANOSSL_BUILD_OPTIONS ${GCM_OPT} nanossl ${PQC_ARG} ${PQC_COMPOSITE_ARG} ${OQS_ARG} ${PROXY_ARG} ${PQC_SIGNATURE_ARG}
     fi
 
     NANOMQTT_WEBSOCKET_ARG=
