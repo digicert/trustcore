@@ -7,7 +7,7 @@ on:
 
 jobs:
   ssh-integration-tests:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
 
     steps:
     - name: Checkout repository
@@ -24,6 +24,21 @@ jobs:
         expect -v
         sudo apt-get install -y lcov
         lcov --version
+
+    - name: Build OpenSSH 10.6p2
+      run: |
+        sudo apt-get install -y build-essential libssl-dev libpam0g-dev zlib1g-dev
+        mkdir -p "$HOME/openssh-test" && cd "$HOME/openssh-test"
+        VER=10.6p2
+        SHA256=9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b
+        curl -fLO "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$VER.tar.gz"
+        echo "$SHA256  openssh-$VER.tar.gz" | sha256sum -c -
+        tar -xzf openssh-$VER.tar.gz && cd openssh-$VER
+        ./configure --prefix="$HOME/openssh-test/install-$VER" --with-privsep-path="$HOME/openssh-test/install-$VER/var/empty" --with-pam
+        make -j2 ssh sshd sshd-auth sshd-session ssh-keygen
+        make install
+        sudo chown root:root "$HOME/openssh-test/install-$VER/var/empty"
+        "$HOME/openssh-test/openssh-$VER/ssh" -V
 
     - name: Checkout mocn-qa-m-products
       uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -109,21 +124,21 @@ jobs:
       if: always()
       run: |
         rm -rf $GITHUB_WORKSPACE/mocn-qa-m-products
-        
+
     - name: Get Slack User ID
       if: always()
       id: slack_map
       run: |
         GITHUB_USER="${{ github.actor }}"
         SLACK_USER_MAP='${{ vars.SLACK_USER_MAP_JSON }}'
-        
+
         SLACK_USER_ID=$(echo "$SLACK_USER_MAP" | jq -r --arg user "$GITHUB_USER" '.[$user] // ""')
-        
+
         echo "GitHub User: $GITHUB_USER"
         echo "slack_user_id=$SLACK_USER_ID" >> $GITHUB_OUTPUT
 
     - name: Send Slack notification (Failure)
-      if: always() && (failure() || cancelled()) 
+      if: always() && (failure() || cancelled())
       run: |
         SLACK_USER_ID="${{ steps.slack_map.outputs.slack_user_id }}"
         if [ -n "$SLACK_USER_ID" ]; then
@@ -135,5 +150,5 @@ jobs:
           MESSAGE="NanoSSH Integration Test failed on branch \`${GITHUB_REF_NAME}\`\nRun: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
         else
           MESSAGE="NanoSSH Integration failed on branch \`${GITHUB_REF_NAME}\`\nTriggered by: ${MENTION}\nRun: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-        fi  
+        fi
         curl -X POST -H 'Content-type: application/json' --data "{\"text\": \"${MESSAGE}\"}" ${{ secrets.SLACK_WEBHOOK_URL }}
