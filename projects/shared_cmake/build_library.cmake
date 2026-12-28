@@ -1,10 +1,5 @@
 function(buildLibrary libType targetName includeLists sourcesList mssSrcDir buildDir mssBinDir ${libraryLists})
 
-    set(SHARED_LIB_EXT "so")
-    if(APPLE)
-        set(SHARED_LIB_EXT "dylib")
-    endif()
-
     set(MSS_INCLUDES "" )
     foreach(include_file ${includeLists})
         # adding mss include directories listed in mss_includes.txt
@@ -60,15 +55,16 @@ function(buildLibrary libType targetName includeLists sourcesList mssSrcDir buil
         target_link_libraries(${targetName} ${libraryLists})
         if (NOT WIN32)
             if (ANDROID)
-               target_link_libraries(${targetName} dl)
+               target_link_libraries(${targetName} ${CMAKE_DL_LIBS})
             elseif("${CM_TARGET_PLATFORM}" STREQUAL "qnx-x86" OR "${CM_TARGET_PLATFORM}" STREQUAL "qnx-x86_64" OR "${CM_TARGET_PLATFORM}" STREQUAL "qnx-6-5-x86")
             else()
-               target_link_libraries(${targetName} pthread dl)
+               find_package(Threads REQUIRED)
+               target_link_libraries(${targetName} Threads::Threads ${CMAKE_DL_LIBS})
             endif()
             if(NOT CM_TEST_FRAMEWORK) # Test framework will handle copying of files
               add_custom_command(TARGET ${targetName} POST_BUILD
-                          COMMAND cp ${buildDir}/libs/lib${targetName}.${SHARED_LIB_EXT} ${mssBinDir}/
-                          COMMAND echo "Copied lib${targetName}.${SHARED_LIB_EXT} to ${mssBinDir}/")
+                          COMMAND ${CMAKE_COMMAND} -E copy
+                                  $<TARGET_FILE:${targetName}> ${mssBinDir}/)
             endif()
         endif()
     elseif(CM_ENABLE_ZEPHYR_OS)
