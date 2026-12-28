@@ -58,6 +58,9 @@ processServerHelloVerifyRequest(SSLSocket *pSSLSock, ubyte* pHelloVerifyRequest,
     ubyte*  pTemp;
 
     /* first bytes are the version picked by the server */
+    if (length < 3)
+        return ERR_SSL_PROTOCOL_BAD_LENGTH;
+
     pTemp = pHelloVerifyRequest;
 
     if ( *pTemp++ != DTLS1_MAJORVERSION )
@@ -73,8 +76,9 @@ processServerHelloVerifyRequest(SSLSocket *pSSLSock, ubyte* pHelloVerifyRequest,
      */
     pTemp++;
 
-    pSSLSock->helloCookieLen = *pTemp++; /* 2 bytes for version */
-    if (pSSLSock->helloCookieLen > CERT_MAXDIGESTSIZE)
+    pSSLSock->helloCookieLen = *pTemp++;
+    if (pSSLSock->helloCookieLen > CERT_MAXDIGESTSIZE ||
+        pSSLSock->helloCookieLen > length - 3)
     {
         status = ERR_DTLS_BAD_HELLO_COOKIE;
         goto exit;
@@ -308,6 +312,8 @@ SSL_SOCK_clientHandshakeDTLS(SSLSocket* pSSLSock, intBoolean isWriter)
                     case kSslReceiveHelloState2:
                     {
                         status = sendFinished(pSSLSock);
+                        if (OK > status)
+                            goto exit;
 
                         /* For DTLS1.3 move us now to epoch 3 */
 #if defined(__ENABLE_DIGICERT_TLS13__)
@@ -358,6 +364,8 @@ SSL_SOCK_clientHandshakeDTLS(SSLSocket* pSSLSock, intBoolean isWriter)
                     case kSslReceiveUntilResume2:
                     {
                         status = sendFinished(pSSLSock);
+                        if (OK > status)
+                            goto exit;
 
                         /* For DTLS1.3 move us now to epoch 3 */
 #if defined(__ENABLE_DIGICERT_TLS13__)

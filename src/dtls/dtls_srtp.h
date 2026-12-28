@@ -36,13 +36,8 @@ enum {
     E_SRTP_AES_128_CM_SHA1_32   = 0x0002,
     E_SRTP_NULL_SHA1_80         = 0x0005,
     E_SRTP_NULL_SHA1_32         = 0x0006,
-    /* AES-GCM profile numbers still not determined
-    http://www.iana.org/assignments/srtp-protection/srtp-protection.xhtml#srtp-protection-1
-    */
-    E_SRTP_AES_128_GCM_8        = 0x000A,
-    E_SRTP_AES_128_GCM_12       = 0x000B,
-    E_SRTP_AES_256_GCM_8        = 0x000C,
-    E_SRTP_AES_256_GCM_12       = 0x000D,
+    E_SRTP_AES_128_GCM          = 0x0007,
+    E_SRTP_AES_256_GCM          = 0x0008,
 };
 
 #define CLIENT_MASTER_KEY(pMaterial, keySize, saltSize)      ((ubyte*)(pMaterial))

@@ -116,19 +116,19 @@ do
         rm -f ${EXE_DIR}/dtls_server
 
     fi
-    cd ${MSS_PROJECTS_DIR}/platform && ./build.sh $BUILD_OPTIONS
-    cd ${MSS_PROJECTS_DIR}/common && ./build.sh $BUILD_OPTIONS --dtls
-    cd ${MSS_PROJECTS_DIR}/asn1 && ./build.sh $BUILD_OPTIONS
-    cd ${MSS_PROJECTS_DIR}/nanocap && ./build.sh $BUILD_OPTIONS --suiteb
-    cd ${MSS_PROJECTS_DIR}/nanotap2_common && ./build.sh $BUILD_OPTIONS --tap-local --tpm2
-    cd ${MSS_PROJECTS_DIR}/nanotap2_configparser && ./build.sh $BUILD_OPTIONS
-    cd ${MSS_PROJECTS_DIR}/nanotap2 && ./build.sh $BUILD_OPTIONS --tap-local --tpm2 nanotap2
-    cd ${MSS_PROJECTS_DIR}/crypto && ./build.sh $BUILD_OPTIONS --suiteb --tap --tpm2 --ssl $TAP_HYBRID_SIGN_OPTION
-    cd ${MSS_PROJECTS_DIR}/tpm2 && ./build.sh $BUILD_OPTIONS --suiteb
-    cd ${MSS_PROJECTS_DIR}/smp_tpm2 && ./build.sh $BUILD_OPTIONS --suiteb
-    cd ${MSS_PROJECTS_DIR}/initialize && ./build.sh $BUILD_OPTIONS
-    cd ${MSS_PROJECTS_DIR}/nanocert && ./build.sh $BUILD_OPTIONS --suiteb --tap
-    cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $MAUTH_OPTION $REHANDSHAKE_OPTION --suiteb --tap $TLS13_OPTION --dtls nanossl
+    cd ${MSS_PROJECTS_DIR}/platform && ./build.sh $BUILD_OPTIONS || exit 1
+    cd ${MSS_PROJECTS_DIR}/common && ./build.sh $BUILD_OPTIONS --dtls || exit 1
+    cd ${MSS_PROJECTS_DIR}/asn1 && ./build.sh $BUILD_OPTIONS || exit 1
+    cd ${MSS_PROJECTS_DIR}/nanocap && ./build.sh $BUILD_OPTIONS --suiteb || exit 1
+    cd ${MSS_PROJECTS_DIR}/nanotap2_common && ./build.sh $BUILD_OPTIONS --tap-local --tpm2 || exit 1
+    cd ${MSS_PROJECTS_DIR}/nanotap2_configparser && ./build.sh $BUILD_OPTIONS || exit 1
+    cd ${MSS_PROJECTS_DIR}/nanotap2 && ./build.sh $BUILD_OPTIONS --tap-local --tpm2 nanotap2 || exit 1
+    cd ${MSS_PROJECTS_DIR}/crypto && ./build.sh $BUILD_OPTIONS --suiteb --tap --tpm2 --ssl $TAP_HYBRID_SIGN_OPTION || exit 1
+    cd ${MSS_PROJECTS_DIR}/tpm2 && ./build.sh $BUILD_OPTIONS --suiteb || exit 1
+    cd ${MSS_PROJECTS_DIR}/smp_tpm2 && ./build.sh $BUILD_OPTIONS --suiteb || exit 1
+    cd ${MSS_PROJECTS_DIR}/initialize && ./build.sh $BUILD_OPTIONS || exit 1
+    cd ${MSS_PROJECTS_DIR}/nanocert && ./build.sh $BUILD_OPTIONS --suiteb --tap || exit 1
+    cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $MAUTH_OPTION $REHANDSHAKE_OPTION --suiteb --tap $TLS13_OPTION --dtls nanossl || exit 1
 
     if test "$?" != "0"; then
         echo "*********************************************"
@@ -144,7 +144,7 @@ do
     if [ "$pass" == "second" ]; then
 
         cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $MAUTH_OPTION $REHANDSHAKE_OPTION --suiteb --tap-local $TLS13_OPTION --nanossl-common dtls_client &&
-        cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $MAUTH_OPTION $REHANDSHAKE_OPTION --suiteb --tap-local $TLS13_OPTION --nanossl-common dtls_server &&
+        cd ${MSS_PROJECTS_DIR}/nanossl && ./build.sh --clean $BUILD_OPTIONS $MAUTH_OPTION $REHANDSHAKE_OPTION --suiteb --tap-local $TLS13_OPTION --nanossl-common dtls_server
         if test "$?" != "0"; then
             echo "********************************"
             echo "**** Binaries build failed  ****"

@@ -379,7 +379,8 @@ enum postHandshakeType
     kNewSessionTicket = 0,
     kCertificateRequest = 1,
     kKeyUpdate = 2,
-    kMainHandshake = 3 /* this indicates the message is not post-handshake */
+    kMainHandshake = 3, /* this indicates the message is not post-handshake */
+    kNoAcknowledgedMessage = 4
 };
 
 typedef struct _RecordListNode * RecordListNodePtr;

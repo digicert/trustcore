@@ -2868,12 +2868,10 @@ const SrtpProfileInfo gSrtpProfiles[] = {
 #ifdef __ENABLE_DIGICERT_GCM__
 
 #ifndef __DISABLE_AES128_CIPHER__
-    SRTP_PROFILE_DEF( E_SRTP_AES_128_GCM_8,  1,  16, 12 ),
-    SRTP_PROFILE_DEF( E_SRTP_AES_128_GCM_12, 1,  16, 12 ),
+    SRTP_PROFILE_DEF( E_SRTP_AES_128_GCM,    1,  16, 12 ),
 #endif
 #ifndef __DISABLE_AES256_CIPHER__
-    SRTP_PROFILE_DEF( E_SRTP_AES_256_GCM_8,  1,  32, 12 ),
-    SRTP_PROFILE_DEF( E_SRTP_AES_256_GCM_12, 1,  32, 12 ),
+    SRTP_PROFILE_DEF( E_SRTP_AES_256_GCM,    1,  32, 12 ),
 #endif
 
 #endif
@@ -13320,21 +13318,6 @@ SSLComboCipher_decryptVerifyRecord(SSLSocket* pSSLSock, ubyte protocol, const Co
                     status = ERR_SSL_INVALID_MAC;
     }
 
-#if (defined(__ENABLE_DIGICERT_DTLS_CLIENT__) || defined(__ENABLE_DIGICERT_DTLS_SERVER__))
-    if (pSSLSock->isDTLS && OK >= status)
-    {
-        /* MAC verification succeeded, clear anti-replay window */
-        DIGI_MEMSET(pSSLSock->replayWindow, 0x0, sizeof(pSSLSock->replayWindow));
-
-        /* update starting sequence number */
-        pSSLSock->windowStartSeqnum     = pSSLSock->peerSeqnum;
-        pSSLSock->windowStartSeqnumHigh = pSSLSock->peerSeqnumHigh;
-
-        if (0 == (++pSSLSock->windowStartSeqnum))
-            pSSLSock->windowStartSeqnumHigh = (pSSLSock->windowStartSeqnumHigh & 0xffff0000) | ((pSSLSock->windowStartSeqnumHigh + 1) & 0xffff);
-    }
-#endif
-
     if (isTLS11Compatible)
     {
         /* for TLS1.1 and up, get rid of the explicit IV after the SRH */
@@ -13818,21 +13801,6 @@ SSLAeadCipher_decryptVerifyRecord(SSLSocket* pSSLSock, ubyte protocol,
         }
     }
     pSSLSock->recordSize = dataLength;
-
-#if (defined(__ENABLE_DIGICERT_DTLS_CLIENT__) || defined(__ENABLE_DIGICERT_DTLS_SERVER__))
-    if (pSSLSock->isDTLS && status == OK)
-    {
-        /* MAC verification succeeded, clear anti-replay window */
-        DIGI_MEMSET(pSSLSock->replayWindow, 0x0, sizeof(pSSLSock->replayWindow));
-
-        /* update starting sequence number */
-        pSSLSock->windowStartSeqnum     = pSSLSock->peerSeqnum;
-        pSSLSock->windowStartSeqnumHigh = pSSLSock->peerSeqnumHigh;
-
-        if (0 == (++pSSLSock->windowStartSeqnum))
-            pSSLSock->windowStartSeqnumHigh = (pSSLSock->windowStartSeqnumHigh & 0xffff0000) | ((pSSLSock->windowStartSeqnumHigh + 1) & 0xffff);
-    }
-#endif
 
 exit:
 #ifdef __ENABLE_DIGICERT_DEBUG_CONSOLE__
@@ -20184,7 +20152,7 @@ SSL_SOCK_receive(SSLSocket* pSSLSock, sbyte* buffer, sbyte4 bufferSize,
                 majorVersion = ((DTLSRecordHeader*)pSrh)->majorVersion;
             }
 
-            status = antiReplay(pSSLSock);
+            status = antiReplay(pSSLSock, FALSE);
 
             if (ERR_DTLS_DROP_REPLAY_RECORD == status)
             {
@@ -20368,6 +20336,10 @@ SSL_SOCK_receive(SSLSocket* pSSLSock, sbyte* buffer, sbyte4 bufferSize,
 #endif
                 goto exit;
             }
+#if (defined(__ENABLE_DIGICERT_DTLS_CLIENT__) || defined(__ENABLE_DIGICERT_DTLS_SERVER__))
+            if (pSSLSock->isDTLS)
+                (void) antiReplay(pSSLSock, TRUE);
+#endif
         }
 
         pSSLSock->offset = 0;
@@ -20689,6 +20661,8 @@ protocol_switch:
                 status = processACK(pSSLSock, &remaining, &type);
                 if (OK != status)
                     goto exit;
+                if (kNoAcknowledgedMessage == type)
+                    break;
 
                 if (kMainHandshake == type)
                 {

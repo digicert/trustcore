@@ -365,6 +365,9 @@ DTLS_initEx(sbyte4 numServerConnections, sbyte4 numClientConnections,
             RNGFun rngFun, void* rngArg)
 {
     MSTATUS status;
+#if defined(__ENABLE_DIGICERT_DTLS_LOCK_TABLE__)
+    ubyte4 i;
+#endif
 
 #if (defined(__ENABLE_DIGICERT_DTLS_LOCK_TABLE__))
     DIGI_MEMSET((ubyte *)&m_mutexTable, 0x00, DTLS_MAX_MUTEX * sizeof(RTOS_MUTEX));
@@ -383,6 +386,14 @@ DTLS_initEx(sbyte4 numServerConnections, sbyte4 numClientConnections,
     if (OK > (status = SSL_ASYNC_initEx(numServerConnections, numClientConnections,
                                         rngFun, rngArg)))
         goto exit;
+
+    if ((NULL == g_sslShutdownHandler) || (SSL_shutdownStack == g_sslShutdownHandler))
+        g_sslShutdownHandler = DTLS_shutdown;
+
+#if defined(__ENABLE_DIGICERT_DTLS_SERVER__) && defined(__ENABLE_DIGICERT_TLS13__)
+    if (OK > (status = initCookieListDtls13()))
+        goto exit;
+#endif
 exit:
     return (sbyte4)status;
 }

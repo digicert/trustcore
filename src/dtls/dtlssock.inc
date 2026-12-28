@@ -100,7 +100,7 @@ static MSTATUS maskRecordNumber(SSLSocket *pSSLSock, ubyte *pIn, ubyte4 len, uby
 static MSTATUS sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 dataSize, intBoolean skipEmptyMesg);
 #endif
 static MSTATUS setSeqNum(DTLSRecordHeader *pSRH, ubyte4 seqNumHigh, ubyte4 seqNum);
-static MSTATUS antiReplay(SSLSocket *pSSLSock);
+static MSTATUS antiReplay(SSLSocket *pSSLSock, intBoolean commit);
 
 /*------------------------------------------------------------------*/
 
@@ -740,6 +740,18 @@ extern MSTATUS defragment(SSLSocket *pSSLSock, intBoolean isPostHandshake)
      * we need to buffer the packets until they are in the right order for use.
      */
 
+    if (pSSLSock->recordSize < sizeof(DTLSHandshakeHeader))
+    {
+        status = ERR_SSL_INVALID_MSG_SIZE;
+        goto exit;
+    }
+    if (getMediumValue(pSHSH->fragLength) >
+        pSSLSock->recordSize - sizeof(DTLSHandshakeHeader))
+    {
+        status = ERR_SSL_INVALID_MSG_SIZE;
+        goto exit;
+    }
+
     msgSeq = getShortValue(pSHSH->msgSeq);
     msgLen = getMediumValue(pSHSH->handshakeSize);
 
@@ -1015,7 +1027,7 @@ STEP1:
     /* 7. goto step 1 */
     start = (fragFirst >= holeFirst? fragFirst : holeFirst);
     end = (fragLast <= holeLast? fragLast : holeLast);
-    DIGI_MEMCPY(buffer + start, data, (end - start)+1);
+    DIGI_MEMCPY(buffer + start, data + (start - fragFirst), (end - start)+1);
     goto STEP1;
 
 STEP8:
@@ -1077,12 +1089,12 @@ calculateExtraFragmentHeader(SSLSocket *pSSLSock, ubyte4 numBufs)
         headerLen = sizeof(DTLSRecordHeader) + sizeof(DTLSHandshakeHeader);
     }
 
-    maxDataLen = pSSLSock->dtlsPMTU - headerLen;
-
-    if (pSSLSock->dtlsPMTU < headerLen)
+    if (pSSLSock->dtlsPMTU <= headerLen)
     {
         return 0;
     }
+
+    maxDataLen = pSSLSock->dtlsPMTU - headerLen;
 
     for (i = 0; i < numBufs; i++)
     {
@@ -1440,20 +1452,27 @@ static MSTATUS processACK(SSLSocket* pSSLSock, ubyte *pMsgRemaining, enum postHa
     ubyte retransCount = MAX_HANDSHAKE_MESG_IN_FLIGHT;
     ubyte record[16];
 
+    *pType = kNoAcknowledgedMessage;
+
     if (NULL == pMsg) /* jic */
     {
         status = ERR_NULL_POINTER;
         goto exit;
     }
 
-    if (msgLen < 2)
+    if (pSSLSock->offset > msgLen || msgLen - pSSLSock->offset < 2)
     {
-        status = ERR_INVALID_INPUT; /* TODO: add ERR_DTLS_INVALID_ACK? */
+        status = ERR_INVALID_INPUT;
         goto exit;
     }
 
     len = getShortValue(pMsg);
-    pMsg+=2;
+    if (len != msgLen - pSSLSock->offset - 2 || len % 16 != 0)
+    {
+        status = ERR_INVALID_INPUT;
+        goto exit;
+    }
+    pMsg += 2;
 
     while (len >= 16) /* size of a single record */
     {
@@ -1732,7 +1751,9 @@ exit:
 
     if (NULL != pAckMessage)
     {
-        status = DIGI_MEMSET_FREE(&pAckMessage, ackMsgSize + 2);
+        MSTATUS cleanupStatus = DIGI_MEMSET_FREE(&pAckMessage, ackMsgSize + 2);
+        if (OK <= status)
+            status = cleanupStatus;
     }
 
     return (OK > status) ? status : OK;
@@ -1761,6 +1782,7 @@ sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 da
     ubyte4           fragOffset = 0;
     ubyte4           hashOrTagLen;
     ubyte4           minRecordLen;
+    ubyte4           recordPadding;
 
     if (protocol == SSL_CHANGE_CIPHER_SPEC)
     {
@@ -1784,7 +1806,8 @@ sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 da
     maxRecordSize = pSSLSock->dtlsPMTU < SSL_RECORDSIZE? pSSLSock->dtlsPMTU : SSL_RECORDSIZE;
     minRecordLen = cipherRecordSize + hashOrTagLen + pCS->pCipherAlgo->getFieldFunc(Block_Size) + 1/*ContentType*/;
 
-    if (maxRecordSize < (sbyte4) minRecordLen)
+    if (maxRecordSize < (sbyte4) minRecordLen ||
+        maxRecordSize < (sbyte4)(cipherRecordSize + AES_BLOCK_SIZE))
     {
         /* MTU is below minimum record size */
         status = ERR_DTLS_MTU_TOO_SMALL;
@@ -1794,13 +1817,11 @@ sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 da
     chunkLen = maxRecordSize - (sbyte4) minRecordLen;
 
     /*
-     * For handshake data, chunkLen has to be
-     * greater or equal to sizeof(DTLSHandshakeHeader).
-     * For other types of data, chunkLen must be
-     * greater than 0 to avoid infinite loop.
+     * A chunk must fit the handshake header, and leave room for
+     * payload whenever data remains.
      */
     if ((chunkLen < (sbyte4) fragAdjSize) ||
-        (0 >= chunkLen && 0 < dataSize))
+        (chunkLen == (sbyte4) fragAdjSize && 0 < dataSize))
     {
         status = ERR_DTLS_MTU_TOO_SMALL;
         goto exit;
@@ -1813,7 +1834,7 @@ sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 da
     }
 
     /* enough space for everything */
-    if (OK > (status = CRYPTO_ALLOC(pSSLSock->hwAccelCookie, SSL_MALLOC_BLOCK_SIZE + chunkLen + hashOrTagLen + SSL_MALLOC_BLOCK_SIZE, TRUE, (void **)&pFreeBuffer)))
+    if (OK > (status = CRYPTO_ALLOC(pSSLSock->hwAccelCookie, SSL_MALLOC_BLOCK_SIZE + chunkLen + hashOrTagLen + SSL_MALLOC_BLOCK_SIZE + AES_BLOCK_SIZE, TRUE, (void **)&pFreeBuffer)))
         goto exit;
 
     /* these fields never change */
@@ -1833,22 +1854,20 @@ sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 da
     /* compute pad length for encrypted message */
     padLenMessage = computePadLength(chunkLen + pCS->pCipherAlgo->getFieldFunc(Hash_Size), pCS->pCipherAlgo->getFieldFunc(Block_Size));
 
-    /* set the length of the first n chunk records */
-    sendBufferLen = (ubyte4)(cipherRecordSize + chunkLen + hashOrTagLen + padLenMessage + 1/*ContentType*/);
-
     while ((status >= OK) && (dataSize + fragAdjSize > 0))
     {
         if (dataSize < chunkLen - (sbyte4) fragAdjSize)
         {
-            sendBufferLen = 0;
-
             chunkLen = dataSize + (sbyte4) fragAdjSize;
 
             /* compute pad length for encrypted message */
             padLenMessage = computePadLength(chunkLen + pCS->pCipherAlgo->getFieldFunc(Hash_Size), pCS->pCipherAlgo->getFieldFunc(Block_Size));
-
-            sendBufferLen += (ubyte4)(cipherRecordSize + chunkLen + hashOrTagLen + padLenMessage + 1/*ContentType*/);
         }
+
+        recordPadding = 0;
+        if ((ubyte4)chunkLen + 1 + hashOrTagLen + padLenMessage < AES_BLOCK_SIZE)
+            recordPadding = AES_BLOCK_SIZE - (chunkLen + 1 + hashOrTagLen + padLenMessage);
+        sendBufferLen = (ubyte4)(cipherRecordSize + chunkLen + hashOrTagLen + padLenMessage + 1 + recordPadding);
 
         /* already assigned
          pSeqNumMessage[8]  = (ubyte)(protocol); */
@@ -1879,7 +1898,7 @@ sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 da
         
         if (protocol == SSL_HANDSHAKE && !pSSLSock->isRetransmit)
         {
-            if (OK > (status = addDataToRetransmissionBufferDTLS13(pSSLSock, protocol, (const sbyte *) pRecordHeaderMessage + cipherRecordSize, chunkLen + hashOrTagLen + padLenMessage + 1, pSSLSock->ownSeqnumHigh, pSSLSock->ownSeqnum)))
+            if (OK > (status = addDataToRetransmissionBufferDTLS13(pSSLSock, protocol, (const sbyte *) pRecordHeaderMessage + cipherRecordSize, chunkLen, pSSLSock->ownSeqnumHigh, pSSLSock->ownSeqnum)))
                 goto exit;
         }
 
@@ -1888,10 +1907,12 @@ sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 da
 
         /* set the length to chunkLen prior to mac calc */
         pRecordHeaderMessage[cipherRecordSize + chunkLen] = (ubyte) protocol;
-        setShortValue(pRecordHeaderMessage + 3, (ubyte2)(chunkLen + hashOrTagLen + padLenMessage + 1/*contentType*/));
+        if (recordPadding && OK > (status = DIGI_MEMSET(pRecordHeaderMessage + cipherRecordSize + chunkLen + 1, 0, recordPadding)))
+            goto exit;
+        setShortValue(pRecordHeaderMessage + 3, (ubyte2)(chunkLen + hashOrTagLen + padLenMessage + 1 + recordPadding));
 
         /* create real message record */
-        if (OK > (status = pCS->pCipherAlgo->encryptRecordFunc(pSSLSock, ((ubyte *)(pRecordHeaderMessage + cipherRecordSize)), (ubyte2)chunkLen + 1, (sbyte)padLenMessage)))
+        if (OK > (status = pCS->pCipherAlgo->encryptRecordFunc(pSSLSock, ((ubyte *)(pRecordHeaderMessage + cipherRecordSize)), (ubyte2)(chunkLen + 1 + recordPadding), (sbyte)padLenMessage)))
             goto exit;
 
         if(OK > (status = maskRecordNumber(pSSLSock, pRecordHeaderMessage + 1, 2, pRecordHeaderMessage + cipherRecordSize, 1)))
@@ -1920,7 +1941,7 @@ sendDataDTLS13(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 da
             {
                 pSSLSock->pOutputBufferBase = pFreeBuffer;
                 pSSLSock->pOutputBuffer     = pSendBuffer;
-                pSSLSock->outputBufferSize  = SSL_MALLOC_BLOCK_SIZE + chunkLen + hashOrTagLen + SSL_MALLOC_BLOCK_SIZE;
+                pSSLSock->outputBufferSize  = SSL_MALLOC_BLOCK_SIZE + chunkLen + hashOrTagLen + SSL_MALLOC_BLOCK_SIZE + AES_BLOCK_SIZE;
                 pSSLSock->numBytesToSend    = sendBufferLen;
 
                 pFreeBuffer                 = NULL;
@@ -2120,13 +2141,11 @@ sendDataDTLS(SSLSocket* pSSLSock, ubyte protocol, const sbyte* data, sbyte4 data
     chunkLen = maxRecordSize - (sbyte4) minRecordLen;
 
     /*
-     * For handshake data, chunkLen has to be
-     * greater or equal to sizeof(DTLSHandshakeHeader).
-     * For other types of data, chunkLen must be
-     * greater than 0 to avoid infinite loop.
+     * A chunk must fit the handshake header, and leave room for
+     * payload whenever data remains.
      */
     if ((chunkLen < (sbyte4) fragAdjSize) ||
-        (0 >= chunkLen && 0 < dataSize))
+        (chunkLen == (sbyte4) fragAdjSize && 0 < dataSize))
     {
         status = ERR_DTLS_MTU_TOO_SMALL;
         goto exit;
@@ -2351,8 +2370,26 @@ exit:
 
 /*------------------------------------------------------------------*/
 
+static void
+resetReplayWindow(SSLSocket *pSSLSock)
+{
+    ubyte4 seqNum = pSSLSock->peerSeqnum;
+    ubyte4 seqNumHigh = pSSLSock->peerSeqnumHigh & 0xffff;
+    ubyte4 offset = DTLS_MAX_REPLAY_WINDOW_SIZE - 1;
+
+    DIGI_MEMSET(pSSLSock->replayWindow, 0, sizeof(pSSLSock->replayWindow));
+    if (0 == seqNumHigh && seqNum < offset)
+        offset = seqNum;
+
+    pSSLSock->windowStartSeqnum = seqNum - offset;
+    pSSLSock->windowStartSeqnumHigh = pSSLSock->peerSeqnumHigh;
+    if (seqNum < offset)
+        pSSLSock->windowStartSeqnumHigh--;
+    pSSLSock->replayWindow[offset / 8] = (ubyte)(1U << (offset % 8));
+}
+
 static MSTATUS
-antiReplay(SSLSocket *pSSLSock)
+antiReplay(SSLSocket *pSSLSock, intBoolean commit)
 {
     /* Anit-replay */
     MSTATUS status          = ERR_DTLS_DROP_REPLAY_RECORD;
@@ -2361,13 +2398,17 @@ antiReplay(SSLSocket *pSSLSock)
     ubyte4  startSeqNum     = pSSLSock->windowStartSeqnum;
     ubyte4  startSeqNumHigh = pSSLSock->windowStartSeqnumHigh & 0xffff;
     ubyte4  diff            = 0xffffffffUL; /* difference between received sequence and left edge of the window */
+    ubyte4  shift, i;
 
     if ((pSSLSock->peerSeqnumHigh >> 16) < (pSSLSock->windowStartSeqnumHigh >> 16))
         goto exit;
 
     if ((pSSLSock->peerSeqnumHigh >> 16) > (pSSLSock->windowStartSeqnumHigh >> 16))
     {
-        /* skip replay check for new epoch */
+        if (commit)
+        {
+            resetReplayWindow(pSSLSock);
+        }
         return OK;
     }
 
@@ -2384,13 +2425,38 @@ antiReplay(SSLSocket *pSSLSock)
     else if (seqNumHigh == startSeqNumHigh + 1)
     {
         if (seqNum < startSeqNum)
-            diff = diff - startSeqNum + seqNum;
+            diff = diff - startSeqNum + seqNum + 1;
     }
 
     if (DTLS_MAX_REPLAY_WINDOW_SIZE <= diff)
     {
-        /* beyond right edge of window */
-        /* continue to process this record */
+        if (commit)
+        {
+            if (0xffffffffUL == diff)
+            {
+                resetReplayWindow(pSSLSock);
+                return OK;
+            }
+            shift = diff - DTLS_MAX_REPLAY_WINDOW_SIZE + 1;
+            if (shift >= DTLS_MAX_REPLAY_WINDOW_SIZE)
+                DIGI_MEMSET(pSSLSock->replayWindow, 0, sizeof(pSSLSock->replayWindow));
+            else
+            {
+                for (i = 0; i < DTLS_MAX_REPLAY_WINDOW_SIZE; i++)
+                {
+                    if (i + shift < DTLS_MAX_REPLAY_WINDOW_SIZE &&
+                        (pSSLSock->replayWindow[(i + shift) / 8] & (1 << ((i + shift) % 8))))
+                        pSSLSock->replayWindow[i / 8] |= (1 << (i % 8));
+                    else
+                        pSSLSock->replayWindow[i / 8] &= ~(1 << (i % 8));
+                }
+            }
+            pSSLSock->windowStartSeqnum += shift;
+            if (pSSLSock->windowStartSeqnum < shift)
+                pSSLSock->windowStartSeqnumHigh++;
+            pSSLSock->replayWindow[(DTLS_MAX_REPLAY_WINDOW_SIZE - 1) / 8] |=
+                (1 << ((DTLS_MAX_REPLAY_WINDOW_SIZE - 1) % 8));
+        }
         status = OK;
         goto exit;
     }
@@ -2398,7 +2464,8 @@ antiReplay(SSLSocket *pSSLSock)
     if ((pSSLSock->replayWindow[diff / 8]) & (((ubyte)1) << (diff % 8)))
         goto exit;
 
-    pSSLSock->replayWindow[diff / 8] |= (((ubyte)1) << (diff % 8));
+    if (commit)
+        pSSLSock->replayWindow[diff / 8] |= (((ubyte)1) << (diff % 8));
 
     status = OK;
 
@@ -2524,7 +2591,7 @@ static MSTATUS maskRecordNumber(SSLSocket *pSSLSock, ubyte *pIn, ubyte4 len, uby
         (void) DIGI_MEMCPY((ubyte *) pCTCopy, pCiphertext, AES_BLOCK_SIZE);
         status = CRYPTO_INTERFACE_DoAESECB (MOC_SYM(pSSLSock->hwAccelCookie) pCtx, (ubyte *) pCTCopy, AES_BLOCK_SIZE, 1);
         /* delete context irregardless of status */
-        fstatus = CRYPTO_INTERFACE_DeleteAESCtx (MOC_SYM(hwAccelDescr hwAccelCtx) &pCtx);
+        fstatus = CRYPTO_INTERFACE_DeleteAESCtx (MOC_SYM(pSSLSock->hwAccelCookie) &pCtx);
         if (OK == status)
             status = fstatus;
 
@@ -2966,6 +3033,11 @@ static MSTATUS SSL_SOCK_receiveDTLS13Record(SSLSocket* pSSLSock, ubyte* pSRH,
         goto exit;
     }
 
+    if (pSSLSock->recordSize < AES_BLOCK_SIZE || *pPacketLength < AES_BLOCK_SIZE)
+    {
+        status = ERR_SSL_PROTOCOL_RECEIVE_RECORD;
+        goto exit;
+    }
     status = maskRecordNumber(pSSLSock, pSRH + 1 /* + connIdLen */, seqNumLen, *ppPacketPayload, 0);
     if (OK != status)
         goto exit;

@@ -125,10 +125,10 @@ FOR %%G IN (first second) DO (
     pushd "%MSS_PROJECTS_DIR%\common"
     if %DO_CLEAN%==1 call clean.bat
     echo Executing: build.bat !PASS_PARAM! !DEBUG_OPTIONS! !FIPS_OPTION! ^
-                        !TARGET_ARCH_PARAM! !URI_OPTION! !STATIC_LIBS! !OSI_OPTION!
+                        !TARGET_ARCH_PARAM! !URI_OPTION! !STATIC_LIBS! !OSI_OPTION! !DTLS_OPTION!
 
     call build.bat !PASS_PARAM! !DEBUG_OPTIONS! !FIPS_OPTION! ^
-             !TARGET_ARCH_PARAM! !URI_OPTION! !STATIC_LIBS! !OSI_OPTION!
+             !TARGET_ARCH_PARAM! !URI_OPTION! !STATIC_LIBS! !OSI_OPTION! !DTLS_OPTION!
     IF ERRORLEVEL 1 EXIT /B !ERRORLEVEL!
     popd
 

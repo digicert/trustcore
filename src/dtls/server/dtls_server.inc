@@ -103,12 +103,33 @@ static MSTATUS SSL_SERVER_sendNewSessionTicket(SSLSocket *pSSLSock);
 static MSTATUS addReceivedRecord(SSLSocket* pSSLSock);
 static MSTATUS addReceivedRecordNode(SSLSocket *pSSLSock, enum postHandshakeType type);
 
+#define DTLS13_MAX_COOKIE_CACHE_ENTRIES 128
+
+static void clearNode(CookieListNode *node);
+
+static void removeOldestCookieDtls13(CookieDoublyLinkedList *pList)
+{
+    CookieListNode *pNode = pList->tail;
+
+    pList->tail = pNode->prev;
+    if (NULL != pList->tail)
+        pList->tail->next = NULL;
+    else
+        pList->head = NULL;
+
+    clearNode(pNode);
+    DIGI_FREE((void **)&pNode);
+}
+
 static MSTATUS addCookieToListDtls13(ubyte *pCookie, ubyte4 cookieLen,
     ubyte *pClientHello, ubyte4 clientHelloLen, ubyte *pServerHello, ubyte4 serverHelloLen)
 {
     MSTATUS status = OK;
     CookieListNode* pNewNode = NULL;
+    CookieListNode* pCurrent = NULL;
     CookieDoublyLinkedList *pList = NULL;
+    ubyte4 upTime;
+    ubyte4 count = 0;
 
     if ((NULL == pCookie) || (0 == cookieLen) || (NULL == pClientHello) ||
         (0 == clientHelloLen) || (NULL == pServerHello) || (0 == serverHelloLen))
@@ -118,35 +139,44 @@ static MSTATUS addCookieToListDtls13(ubyte *pCookie, ubyte4 cookieLen,
     }
 
     pList = &(cookieList.cookieList);
+    RTOS_mutexWait(cookieList.cookieListMutex);
+    upTime = RTOS_getUpTimeInMS();
+
+    while (NULL != pList->tail &&
+           upTime - pList->tail->timeAdded >= TIMEOUT_DTLS_HELLO_VERIFY_COOKIE)
+        removeOldestCookieDtls13(pList);
 
     /* create new node */
-    if (OK > (status = DIGI_MALLOC((void**)&pNewNode, sizeof(CookieListNode))))
-        goto exit;
-
-    pNewNode->next = NULL;
-    pNewNode->prev = NULL;
+    if (OK > (status = DIGI_CALLOC((void**)&pNewNode, 1, sizeof(CookieListNode))))
+        goto release;
 
     status = DIGI_MALLOC_MEMCPY ((void**)&pNewNode->pCookie, cookieLen, pCookie, cookieLen);
     if (OK != status)
-        goto exit;
+        goto release;
 
     pNewNode->cookieLen = cookieLen;
     
     status = DIGI_MALLOC_MEMCPY((void**)&pNewNode->pClientHello, clientHelloLen, pClientHello, clientHelloLen);
     if (OK != status)
-        goto exit;
+        goto release;
 
     pNewNode->clientHelloLen = clientHelloLen;
 
     status = DIGI_MALLOC_MEMCPY((void**)&pNewNode->pServerHello, serverHelloLen, pServerHello, serverHelloLen);
     if (OK != status)
-        goto exit;
+        goto release;
 
     pNewNode->serverHelloLen = serverHelloLen;
 
-    /* add node to list */
-    RTOS_mutexWait(cookieList.cookieListMutex);
-    pNewNode->timeAdded = RTOS_getUpTimeInMS();
+    for (pCurrent = pList->head; NULL != pCurrent; pCurrent = pCurrent->next)
+        count++;
+    while (count >= DTLS13_MAX_COOKIE_CACHE_ENTRIES)
+    {
+        removeOldestCookieDtls13(pList);
+        count--;
+    }
+
+    pNewNode->timeAdded = upTime;
     if (NULL == pList->head)
     {
         pList->head = pNewNode;
@@ -162,7 +192,10 @@ release:
     RTOS_mutexRelease(cookieList.cookieListMutex);
 exit:
     if (OK != status && NULL != pNewNode)
+    {
+        clearNode(pNewNode);
         DIGI_FREE((void **)&pNewNode);
+    }
     return status;
 }
 
@@ -508,6 +541,13 @@ verifyClientHelloCookie(MOC_IP_ADDRESS peerAddr, ubyte *pReceived, ubyte4 length
     ubyte2              keyShareEntryLength;
 #endif
 
+    if (length < sizeof(DTLSRecordHeader) + sizeof(DTLSHandshakeHeader) ||
+        getShortValue(pSrh->recordLength) > length - sizeof(DTLSRecordHeader))
+    {
+        status = ERR_SSL_INVALID_MSG_SIZE;
+        goto exit;
+    }
+
     /* verify record type */
     if (pSrh->protocol != SSL_HANDSHAKE)
     {
@@ -523,7 +563,18 @@ verifyClientHelloCookie(MOC_IP_ADDRESS peerAddr, ubyte *pReceived, ubyte4 length
     if (clientHelloMinorVersion != DTLS10_MINORVERSION && clientHelloMinorVersion != DTLS12_MINORVERSION)
         goto exit;
 
+    if (length < (sizeof(DTLSRecordHeader) + sizeof(DTLSHandshakeHeader)))
+    {
+        status = ERR_SSL_INVALID_MSG_SIZE;
+        goto exit;
+    }
+
     recordSize = getShortValue(pSrh->recordLength);
+    if ((sizeof(DTLSRecordHeader) + recordSize) > length)
+    {
+        status = ERR_SSL_INVALID_MSG_SIZE;
+        goto exit;
+    }
 
     /* verifications */
     pSHSH = (DTLSHandshakeHeader *) (pReceived + sizeof(DTLSRecordHeader));
@@ -537,7 +588,6 @@ verifyClientHelloCookie(MOC_IP_ADDRESS peerAddr, ubyte *pReceived, ubyte4 length
     remainingLen = recLen;
     /* in all cases, jump over the session id*/
     rest = (ubyte*)pSHSH + sizeof(DTLSHandshakeHeader);
-    remainingLen -= sizeof(DTLSHandshakeHeader); /* TODO: why was this removed? */
 
     if (1 >= remainingLen)
     {
@@ -681,7 +731,7 @@ verifyClientHelloCookie(MOC_IP_ADDRESS peerAddr, ubyte *pReceived, ubyte4 length
     pData+=2;
     remainingLen -= 2;
 
-    if (totalExtensionsLen > remainingLen + sizeof(DTLSHandshakeHeader))
+    if (totalExtensionsLen > remainingLen)
     {
         status = ERR_SSL_PROTOCOL_PROCESS_CLIENT_HELLO;
         goto exit;
@@ -772,25 +822,53 @@ verifyClientHelloCookie(MOC_IP_ADDRESS peerAddr, ubyte *pReceived, ubyte4 length
         {
             /* If we are receiving a cookie extension during a DTLSconnection,
                 * we know we are negotiating DTLS 1.3 */
+            ubyte2 receivedCookieLen;
+            if (extensionLen < sizeof(ubyte2))
+            {
+                status = ERR_SSL_EXTENSION_LENGTH;
+                goto exit;
+            }
             pTemp = pData;
-            cookieLen = getShortValue(pTemp);
-            pTemp += sizeof(ubyte2);
-
-            pHelloCookie = pTemp;
+            receivedCookieLen = getShortValue(pTemp);
+            if (receivedCookieLen != extensionLen - sizeof(ubyte2) ||
+                receivedCookieLen > sizeof(helloCookie))
+            {
+                status = ERR_SSL_EXTENSION_LENGTH;
+                goto exit;
+            }
+            cookieLen = (ubyte) receivedCookieLen;
+            pHelloCookie = pTemp + sizeof(ubyte2);
         }
         else if(extensionType == tlsExt_supportedGroups)
         {
-            pTemp = pData;
-            supportedGroupsExtLen = getShortValue(pTemp);
-            pTemp += sizeof(ubyte2);
-            pSupportedGroupsExt = pTemp;
+            if (extensionLen < sizeof(ubyte2))
+            {
+                status = ERR_SSL_EXTENSION_LENGTH;
+                goto exit;
+            }
+            supportedGroupsExtLen = getShortValue(pData);
+            if ((supportedGroupsExtLen & 1) ||
+                supportedGroupsExtLen != extensionLen - sizeof(ubyte2))
+            {
+                status = ERR_SSL_EXTENSION_LENGTH;
+                goto exit;
+            }
+            pSupportedGroupsExt = pData + sizeof(ubyte2);
         }
         else if(extensionType == tlsExt_key_share)
         {
-            pTemp = pData;
-            keyShareExtLen = getShortValue(pTemp);
-            pTemp += sizeof(ubyte2);
-            pKeyShareExt = pTemp;
+            if (extensionLen < sizeof(ubyte2))
+            {
+                status = ERR_SSL_EXTENSION_LENGTH;
+                goto exit;
+            }
+            keyShareExtLen = getShortValue(pData);
+            if (keyShareExtLen != extensionLen - sizeof(ubyte2))
+            {
+                status = ERR_SSL_EXTENSION_LENGTH;
+                goto exit;
+            }
+            pKeyShareExt = pData + sizeof(ubyte2);
         }
         pData += extensionLen;
         totalExtensionsLen -= extensionLen;
@@ -973,6 +1051,7 @@ sendServerHelloRetryRequest(ubyte clientHelloMinorVersion, ubyte clientHandshake
     /* Did not find a valid supported group. */
     if (0 == preferredGroup)
     {
+        *pBufferLength = 0;
         status = ERR_SSL_PROTOCOL_PROCESS_CLIENT_HELLO;
         goto exit;
     }
@@ -996,13 +1075,13 @@ sendServerHelloRetryRequest(ubyte clientHelloMinorVersion, ubyte clientHandshake
                                                 1 + /* legacy compression method */
                                                 2 + /* extension length */
                                                 totalExtensionsLength /* extensions */);
-    *pBufferLength = length;
-
     if (*pBufferLength < length)
     {
+        *pBufferLength = 0;
         status = ERR_MEM_;
         goto exit;
     }
+    *pBufferLength = length;
 
     /* HelloRetryRequest ******************/
     pSRH = buffer;
