@@ -76,10 +76,12 @@ if(CM_SSLCLIENT)
     include("sslclient/CMakeLists.txt")
 endif()
 
-find_package(Ruby)
+if(CM_SSLCLIENT)
+    find_package(Ruby)
 
-if(NOT EXISTS ${RUBY_EXECUTABLE})
-    message(FATAL_ERROR "RUBY_EXECUTABLE does not exist. Exiting...")
+    if(NOT EXISTS "${RUBY_EXECUTABLE}")
+        message(FATAL_ERROR "RUBY_EXECUTABLE does not exist. Exiting...")
+    endif()
 endif()
 
 ################################################################################
@@ -98,7 +100,7 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/build/main.c
 
     add_executable(ssl_client ${SSL_CLIENT_SRC} ${CMAKE_CURRENT_SOURCE_DIR}/build/main.c)
     target_compile_definitions(ssl_client PRIVATE ${SSL_CLIENT_FLAGS})
-    link_directories(${MSS_BIN_DIR})
+    link_directories(${MSS_BIN_DIR} ${MSS_DIR}/lib)
     target_link_libraries(ssl_client nanossl nanocert cryptointerface nanocap nanocrypto initialize asn1 platform common unittest nanotap2_common nanotap2_configparser nanotap2 smptpm2 tpm2)
     set_target_properties(ssl_client PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/test)
 endif()
@@ -141,6 +143,64 @@ if(CM_ENABLE_SSLSERV_EXAMPLE)
     link_directories(${MSS_BIN_DIR})
     target_link_libraries(${SSL_EXECUTABLE} nanossl nanocert cryptointerface nanocap nanocrypto initialize asn1 platform common nanotap2_common nanotap2_configparser nanotap2 smptpm2 tpm2)
     set_target_properties(${SSL_EXECUTABLE} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/testaux)
+endif()
+
+set(OPENSSL_SHIM_TLS13_SUPPORTED OFF)
+if(CM_ENABLE_SSL_OPENSSL_LIB_1_1_1 OR CM_ENABLE_SSL_OPENSSL_LIB_1_1_1F
+        OR CM_ENABLE_SSL_OPENSSL_LIB_1_1_1I OR CM_ENABLE_SSL_OPENSSL_LIB_1_1_1K
+        OR CM_ENABLE_SSL_OPENSSL_LIB_3_0_7 OR CM_ENABLE_SSL_OPENSSL_LIB_3_0_12
+        OR CM_ENABLE_SSL_OPENSSL_LIB_3_5_0 OR CM_ENABLE_SSL_OPENSSL_LIB_3_5_7)
+    set(OPENSSL_SHIM_TLS13_SUPPORTED ON)
+endif()
+
+if(CM_ENABLE_OPENSSL_SHIM AND CM_ENABLE_TLS13 AND OPENSSL_SHIM_TLS13_SUPPORTED)
+    enable_testing()
+    link_directories(${MSS_BIN_DIR} ${MSS_DIR}/lib)
+    add_executable(openssl_wrapper_ssl_conf_test ssl_conf_test.c)
+    target_compile_definitions(openssl_wrapper_ssl_conf_test PRIVATE
+        __RTOS_LINUX__
+        __ENABLE_DIGICERT_OPENSSL_SHIM__)
+    if(CM_ENABLE_SSL_OPENSSL_LIB_3_5_0 OR CM_ENABLE_SSL_OPENSSL_LIB_3_5_7)
+        target_compile_definitions(openssl_wrapper_ssl_conf_test PRIVATE
+            __ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+        if(CM_ENABLE_SSL_OPENSSL_LIB_3_5_7)
+            set(OPENSSL_SHIM_INCLUDE_DIR ${MSS_DIR}/thirdparty/openssl-3.5.7)
+        else()
+            set(OPENSSL_SHIM_INCLUDE_DIR ${MSS_DIR}/thirdparty/openssl-3.5.0)
+        endif()
+    elseif(CM_ENABLE_SSL_OPENSSL_LIB_3_0_7 OR CM_ENABLE_SSL_OPENSSL_LIB_3_0_12)
+        target_compile_definitions(openssl_wrapper_ssl_conf_test PRIVATE
+            __ENABLE_DIGICERT_OPENSSL_LIB_3_0__)
+        if(CM_ENABLE_SSL_OPENSSL_LIB_3_0_12)
+            set(OPENSSL_SHIM_INCLUDE_DIR ${MSS_DIR}/thirdparty/openssl-3.0.12)
+        else()
+            set(OPENSSL_SHIM_INCLUDE_DIR ${MSS_DIR}/thirdparty/openssl-3.0.7)
+        endif()
+    else()
+        target_compile_definitions(openssl_wrapper_ssl_conf_test PRIVATE
+            __ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__)
+        if(CM_ENABLE_SSL_OPENSSL_LIB_1_1_1)
+            set(OPENSSL_SHIM_INCLUDE_DIR ${MSS_DIR}/thirdparty/openssl-1.1.1c)
+        elseif(CM_ENABLE_SSL_OPENSSL_LIB_1_1_1F)
+            set(OPENSSL_SHIM_INCLUDE_DIR ${MSS_DIR}/thirdparty/openssl-1.1.1f)
+        elseif(CM_ENABLE_SSL_OPENSSL_LIB_1_1_1I)
+            set(OPENSSL_SHIM_INCLUDE_DIR ${MSS_DIR}/thirdparty/openssl-1.1.1i)
+        else()
+            set(OPENSSL_SHIM_INCLUDE_DIR ${MSS_DIR}/thirdparty/openssl-1.1.1k)
+        endif()
+    endif()
+    target_include_directories(openssl_wrapper_ssl_conf_test PRIVATE
+        ${MSS_DIR}/src
+        ${MSS_DIR}/src/common
+        ${MSS_DIR}/src/openssl_wrapper
+        ${OPENSSL_SHIM_INCLUDE_DIR}
+        ${OPENSSL_SHIM_INCLUDE_DIR}/include
+        ${OPENSSL_SHIM_INCLUDE_DIR}/crypto/include)
+    target_link_libraries(openssl_wrapper_ssl_conf_test openssl_shim crypto)
+    add_test(NAME openssl_wrapper_ssl_conf_test
+        COMMAND openssl_wrapper_ssl_conf_test)
+    set_tests_properties(openssl_wrapper_ssl_conf_test PROPERTIES
+        ENVIRONMENT "LD_LIBRARY_PATH=${MSS_DIR}/lib:${MSS_BIN_DIR}")
 endif()
 
 ################################################################################
