@@ -22065,6 +22065,17 @@ static int ciphersuite_cb(const char *elem, int len, void *arg)
         name[len] = '\0';
         cipher = ssl3_get_cipher_by_std_name(name);
     }
+
+    /* A TLS1.2 name here would strip every TLS1.3 suite in update_cipher_list(). */
+#if defined(__ENABLE_DIGICERT_OPENSSL_LIB_1_1_1C__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
+    if (cipher != NULL && cipher->min_tls != TLS1_3_VERSION)
+#else
+    if (cipher != NULL && cipher->algorithm_ssl != SSL_TLSV1_3)
+#endif
+    {
+        cipher = NULL;
+    }
+
     if (cipher == NULL)
     {
 #if defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_0__) || defined(__ENABLE_DIGICERT_OPENSSL_LIB_3_5__)
