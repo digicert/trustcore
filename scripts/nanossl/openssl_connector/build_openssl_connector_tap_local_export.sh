@@ -302,7 +302,7 @@ echo "*********************************************************************"
 for pass in first second
 do
     cd ${MSS_PROJECTS_DIR}/platform && ./build.sh $BUILD_OPTIONS
-    cd ${MSS_PROJECTS_DIR}/common && ./build.sh $BUILD_OPTIONS $URI_OPTION
+    cd ${MSS_PROJECTS_DIR}/common && ./build.sh $BUILD_OPTIONS $URI_OPTION $DTLS_OPTION
     cd ${MSS_PROJECTS_DIR}/asn1 && ./build.sh $BUILD_OPTIONS --disable-pqc
     cd ${MSS_PROJECTS_DIR}/initialize && ./build.sh $BUILD_OPTIONS
 

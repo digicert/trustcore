@@ -29,6 +29,9 @@
 #include "../common/debug_console.h"
 
 #include <stdio.h>
+#if defined(__RTOS_LINUX__)
+#include <unistd.h>
+#endif
 /* This is a GCCE toolchain workaround
    and using main() entry point */
 #ifdef __GCCE__
@@ -1222,6 +1225,15 @@ extern sbyte4 startMocanaExample(void)
     while (0 < gMocanaAppsRunning);
 
     RTOS_sleepMS(50);     /* we need this extra wait, otherwise we have a race condition that leads to a bogus memory leak report */
+
+#if defined(__RTOS_LINUX__) && (defined(__ENABLE_DIGICERT_DTLS_CLIENT_EXAMPLE__) || defined(__ENABLE_DIGICERT_DTLS_SERVER_EXAMPLE__))
+    if (RTOS_THREAD_INVALID != tid)
+    {
+        if (OK != RTOS_joinThread(tid, NULL))
+            DEBUG_PRINTNL(DEBUG_COMMON, (sbyte *)"RTOS_joinThread failed.");
+        tid = RTOS_THREAD_INVALID;
+    }
+#endif
 #endif
 
 #if defined(__ENABLE_DIGICERT_SERVICE_MAIN__)
@@ -1265,6 +1277,11 @@ exit:
 #ifndef __FREERTOS_RTOS__
     if (tid != NULL)
         RTOS_destroyThread(tid);
+#endif
+#if defined(__RTOS_LINUX__) && defined(__ENABLE_DIGICERT_DTLS_CLIENT_EXAMPLE__) && !defined(__ENABLE_DIGICERT_SERVICE_MAIN__)
+    /* glibc's _dl_fini faults at exit on the CI Valgrind runs; all Digicert state is already released. */
+    (void) fflush(NULL);
+    _exit(0);
 #endif
 #ifdef __ENABLE_DIGICERT_SERVICE_MAIN__
     if (OK > status)

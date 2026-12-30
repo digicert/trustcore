@@ -36,6 +36,12 @@
 | **SSL Server**  | SSL server            | **[→ Build & Run](samples/ssl_server/BUILD_RUN.md)**  |
 | **SSL Client**  | SSL client            | **[→ Build & Run](samples/ssl_client/BUILD_RUN.md)**  |
 
+### 📶 NanoDTLS
+| Component       | Description           | Guide                                      |
+|---------------- |-----------------------|--------------------------------------------|
+| **DTLS Server** | DTLS server           | **[→ Build & Run](samples/dtls_server/BUILD_RUN.md)**  |
+| **DTLS Client** | DTLS client           | **[→ Build & Run](samples/dtls_client/BUILD_RUN.md)**  |
+
 ### 🧩 TAP API Example
 | Component          | Description                     | Guide                                                     |
 |--------------------|---------------------------------|-----------------------------------------------------------|
@@ -78,6 +84,7 @@
 ## 📝 Build Notes
 
 - **SSL Library:** Built by default (CM_ENABLE_SSL=ON).
+- **DTLS:** Enabled with `-DENABLE_DTLS=ON`; it builds the DTLS client and server samples when `BUILD_SAMPLES=ON`.
 - **BUILD_SAMPLES:** Builds sample applications only for enabled modules (e.g., SSH client sample requires ENABLE_SSH_CLIENT=ON).
 - **SECURE_PATH:** When set (e.g., `-DSECURE_PATH="/path/to/directory"`), restricts file operations to the specified directory only.
 

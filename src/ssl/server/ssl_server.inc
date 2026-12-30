@@ -4812,7 +4812,7 @@ fillServerHello(SSLSocket* pSSLSock, ubyte* pHSRec, ubyte versionMask, intBoolea
         {
             if (pSSLSock->isDTLS)
             {
-                ubyte sessionIdEchoLen = pSSLSock->roleSpecificInfo.server.sessionIdEchoLen;
+                ubyte sessionIdEchoLen = DTLS13_SESSION_ID_ECHO_LEN(pSSLSock->roleSpecificInfo.server.sessionIdEchoLen);
                 *pVarPart++ = sessionIdEchoLen;
                 DIGI_MEMCPY(pVarPart, pSSLSock->roleSpecificInfo.server.sessionIdEcho, sessionIdEchoLen);
                 pVarPart += sessionIdEchoLen;
@@ -7280,7 +7280,7 @@ SSL_SERVER_sendServerHello(SSLSocket* pSSLSock)
                                                          2 + /* legacy version */
                                                          SSL_RANDOMSIZE + /* random */
                                                          1 + /* legacy sesion ID length */
-                                                         pSSLSock->roleSpecificInfo.server.sessionIdEchoLen + /* legacy session ID */
+                                                         DTLS13_SESSION_ID_ECHO_LEN(pSSLSock->roleSpecificInfo.server.sessionIdEchoLen) + /* legacy session ID */
                                                          2 + /* cipher suite */
                                                          1 + /* legacy compression method */
                                                          2 + /* extension length */
@@ -7603,7 +7603,7 @@ SSL_SERVER_sendServerHello(SSLSocket* pSSLSock)
          * TLS 1.3, the session ID received in Client Hello should be echoed back in Server Hello
          */
         pSSLSock->buffers[bufIndex].length = (ubyte2)(sizeofRecordHeader + sizeofHandshakeHeader + 2 +
-                                             SSL_RANDOMSIZE + 1 + pSSLSock->roleSpecificInfo.server.sessionIdEchoLen +
+                                             SSL_RANDOMSIZE + 1 + (pSSLSock->isDTLS ? DTLS13_SESSION_ID_ECHO_LEN(pSSLSock->roleSpecificInfo.server.sessionIdEchoLen) : pSSLSock->roleSpecificInfo.server.sessionIdEchoLen) +
                                              2 + 1 + totalExtensionsLength);
     }
     else
