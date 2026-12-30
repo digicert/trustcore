@@ -315,6 +315,11 @@ MOC_EXTERN_DATA_DEF const ubyte extendedKeyUsage_OID[] = { 3, 0x55, 0x1D, 0x25 }
 MOC_EXTERN_DATA_DEF const ubyte userPrincipalName_OID[] = { 10, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x14, 0x02, 0x03 }; /* 1.3.6.1.4.1.311.20.2.3 */
 MOC_EXTERN_DATA_DEF const ubyte dnQualifier_OID[] = { 3, 0x55, 0x04, 0x2E}; /* 2.5.4.46 */
 
+/* Keep in sync with oiddefs.c: Windows clients cannot import OID data from asn1.dll. */
+MOC_EXTERN_DATA_DEF const ubyte mtcCertificationAuthoritySHA256_OID[] = {8, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x26}; /* 1.3.6.1.5.5.7.1.38 */
+MOC_EXTERN_DATA_DEF const ubyte mtcProof_OID[] = {8, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x43}; /* 1.3.6.1.5.5.7.6.67 */
+MOC_EXTERN_DATA_DEF const ubyte mtcCaIdAttribute_OID[] = {8, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x19, 0x03}; /* 1.3.6.1.5.5.7.25.3 */
+
 MOC_EXTERN_DATA_DEF const ubyte dsa_OID[] =
   { 7, 0x2A, 0x86, 0x48, 0xCE, 0x38, 0x04, 0x01 }; /* 1 2 840 10040 4 1*/
 

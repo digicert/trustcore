@@ -28,6 +28,7 @@ set(CM_BUILD_ARGS
     "--vs2010                                \;Build with Visual Studio 2010.\;"
     "--debug                                 \;Build with Mocana debug console logging APIs.\;-DCM_ENABLE_DEBUG=ON"
     "--disable-integ-test                    \;Disable FIPS integrity test.\;-DCM_DISABLE_INTEG_TEST=ON"
+    "--urandom                               \;Use the OS entropy source (urandom, or CNG on Windows) for the NIST DRBG.\;-DCM_ENABLE_URANDOM=ON"
     )
 
 # Function to print help menu
@@ -45,6 +46,17 @@ endfunction()
 string(FIND "$ENV{VSINSTALLDIR}" "2019" IS_VS_2019)
 if(NOT ${IS_VS_2019} EQUAL -1)
     set(CM_VS_VERSION "2019")
+endif()
+
+string(FIND "$ENV{VSINSTALLDIR}" "2022" IS_VS_2022)
+if(NOT ${IS_VS_2022} EQUAL -1)
+    set(CM_VS_VERSION "2022")
+endif()
+
+# VS 2026 installs under "Visual Studio\18" and has no year in the path.
+string(FIND "$ENV{VSINSTALLDIR}" "Visual Studio\\18\\" IS_VS_2026)
+if(NOT ${IS_VS_2026} EQUAL -1)
+    set(CM_VS_VERSION "2026")
 endif()
 
 set(CM_BUILD_CMD "cmake")
@@ -108,7 +120,20 @@ while (ARG_NUM LESS ARGC_COUNT)
 endwhile()
 
 # Set any options which couldn't be set during argument processing
-if("${CM_VS_VERSION}" STREQUAL "2019")
+if("${CM_VS_VERSION}" STREQUAL "2026" OR "${CM_VS_VERSION}" STREQUAL "2022")
+    if("${CM_VS_VERSION}" STREQUAL "2026")
+        set(CM_VS_GENERATOR "Visual Studio 18 2026")
+    else()
+        set(CM_VS_GENERATOR "Visual Studio 17 2022")
+    endif()
+    if("${CM_BUILD_ARCH}" STREQUAL "64")
+        set(CM_VS_GENERATOR ${CM_VS_GENERATOR} "-A" "x64")
+        set(CM_VS_PLATFORM "x64")
+    elseif("${CM_BUILD_ARCH}" STREQUAL "32")
+        set(CM_VS_GENERATOR ${CM_VS_GENERATOR} "-A" "Win32")
+        set(CM_VS_PLATFORM "Win32")
+    endif()
+elseif("${CM_VS_VERSION}" STREQUAL "2019")
     set(CM_VS_GENERATOR "Visual Studio 16 2019")
     if("${CM_BUILD_ARCH}" STREQUAL "64")
         set(CM_VS_GENERATOR ${CM_VS_GENERATOR} "-A" "x64")
@@ -157,6 +182,11 @@ execute_process(
 )
 if(NOT rv EQUAL "0")
   message(FATAL_ERROR "${rv}")
+endif()
+
+# CMake 4.x with VS 2026 emits .slnx instead of .sln.
+if(NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/build/libmss.sln AND EXISTS ${CMAKE_CURRENT_LIST_DIR}/build/libmss.slnx)
+  set(CM_MSBUILD_CMD "msbuild" "libmss.slnx" "/property:Configuration=${CM_BUILD_TYPE}" "/p:Platform=${CM_VS_PLATFORM}")
 endif()
 
 # Invoke build system

@@ -352,15 +352,11 @@ set(CI_EXAMPLE_HEADER "")
 set(CI_EXAMPLE_FILE ${CMAKE_BINARY_DIR}/ci_example_macros.h)
 if(ENABLE_CI_EXAMPLE)
   set(CI_EXAMPLE_HEADER ${CI_EXAMPLE_FILE})
-  if("STATIC" STREQUAL "${LIB_TYPE}")
-    set(CRYPTOINTERFACE_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libcryptointerface.a)
-  else()
-    set(CRYPTOINTERFACE_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libcryptointerface.so)
-  endif()
   add_custom_target(overwrite_for_ci_example
     COMMAND ${CMAKE_COMMAND} -E copy ${CI_EXAMPLE_HEADER} ${MOPTIONS_CUSTOM_CI_EXAMPLE_FILE}
-    DEPENDS ${CI_EXAMPLE_HEADER} ${CRYPTOINTERFACE_DEPENDENCY}
+    DEPENDS ${CI_EXAMPLE_HEADER}
   )
+  add_dependencies(overwrite_for_ci_example ${_core_lib_targets})
 endif()
 
 # SSH client library
@@ -371,11 +367,12 @@ if(ENABLE_SSH_CLIENT)
 
   add_custom_target(overwrite_for_ssh_client
     COMMAND ${CMAKE_COMMAND} -E copy ${SSH_CLIENT_HEADER} ${MOPTIONS_CUSTOM_SSH_CLIENT_FILE}
-    DEPENDS ${SSH_CLIENT_HEADER} ${CMAKE_SOURCE_DIR}/lib/libnanosshc.so
+    DEPENDS ${SSH_CLIENT_HEADER}
   )
   set(CM_BUILD_SSH_SERVER OFF CACHE BOOL "Build SSH Server" FORCE)
   set(CM_BUILD_SSH_CLIENT ON  CACHE BOOL "Build SSH Client" FORCE)
   add_subdirectory(projects/nanossh ${CMAKE_BINARY_DIR}/projects/nanossh/ssh_client)
+  add_dependencies(overwrite_for_ssh_client nanosshc)
 endif()
 
 # SSH server library
@@ -387,12 +384,13 @@ if(ENABLE_SSH_SERVER)
   # first header is server
   add_custom_target(overwrite_for_ssh_server
     COMMAND ${CMAKE_COMMAND} -E copy ${SSH_SERVER_HEADER} ${MOPTIONS_CUSTOM_SSH_SERVER_FILE}
-    DEPENDS ${SSH_SERVER_HEADER} ${CMAKE_SOURCE_DIR}/lib/libnanosshs.so
+    DEPENDS ${SSH_SERVER_HEADER}
   )
 
   set(CM_BUILD_SSH_SERVER ON  CACHE BOOL "Build SSH Server" FORCE)
   set(CM_BUILD_SSH_CLIENT OFF CACHE BOOL "Build SSH Client" FORCE)
   add_subdirectory(projects/nanossh ${CMAKE_BINARY_DIR}/projects/nanossh/ssh_server)
+  add_dependencies(overwrite_for_ssh_server nanosshs)
 endif()
 
 # SSL client
@@ -401,17 +399,11 @@ set(SSL_CLIENT_FILE ${CMAKE_BINARY_DIR}/ssl_client_macros.h)
 if(NOT DISABLE_SSL_CLIENT)
   set(SSL_CLIENT_HEADER ${SSL_CLIENT_FILE})
 
-  # Determine library dependency based on build type
-  if("STATIC" STREQUAL "${LIB_TYPE}")
-    set(NANOSSL_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanossl.a)
-  else()
-    set(NANOSSL_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanossl.so)
-  endif()
-
   add_custom_target(overwrite_for_ssl_client
     COMMAND ${CMAKE_COMMAND} -E copy ${SSL_CLIENT_HEADER} ${MOPTIONS_CUSTOM_SSL_CLIENT_FILE}
-    DEPENDS ${SSL_CLIENT_HEADER} ${NANOSSL_DEPENDENCY}
+    DEPENDS ${SSL_CLIENT_HEADER}
   )
+  add_dependencies(overwrite_for_ssl_client nanossl)
 endif()
 
 # SSL server
@@ -420,18 +412,12 @@ set(SSL_SERVER_FILE ${CMAKE_BINARY_DIR}/ssl_server_macros.h)
 if(NOT DISABLE_SSL_SERVER)
   set(SSL_SERVER_HEADER ${SSL_SERVER_FILE})
 
-  # Determine library dependency based on build type
-  if("STATIC" STREQUAL "${LIB_TYPE}")
-    set(NANOSSL_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanossl.a)
-  else()
-    set(NANOSSL_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanossl.so)
-  endif()
-
   # first header is server
   add_custom_target(overwrite_for_ssl_server
     COMMAND ${CMAKE_COMMAND} -E copy ${SSL_SERVER_HEADER} ${MOPTIONS_CUSTOM_SSL_SERVER_FILE}
-    DEPENDS ${SSL_SERVER_HEADER} ${NANOSSL_DEPENDENCY}
+    DEPENDS ${SSL_SERVER_HEADER}
   )
+  add_dependencies(overwrite_for_ssl_server nanossl)
 endif()
 
 # DTLS client and server
@@ -461,11 +447,6 @@ if(ENABLE_DTLS)
 endif()
 
 if(ENABLE_WEBSOCKET_SUPPORT)
-  if("STATIC" STREQUAL "${LIB_TYPE}")
-    set(NANOWS_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanows.a)
-  else()
-    set(NANOWS_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanows.so)
-  endif()
   set(CM_BUILD_NANOWS ON CACHE BOOL "Build NanoWS library" FORCE)
   add_subdirectory(projects/websocket)
 endif()
@@ -484,27 +465,52 @@ set(MQTT_CLIENT_FILE ${CMAKE_BINARY_DIR}/mqtt_client_macros.h)
 if(ENABLE_MQTT_CLIENT)
   set(MQTT_CLIENT_HEADER ${MQTT_CLIENT_FILE})
 
-  # Determine library dependency based on build type
-  if("STATIC" STREQUAL "${LIB_TYPE}")
-    set(NANOMQTT_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanomqtt.a)
-  else()
-    set(NANOMQTT_DEPENDENCY ${CMAKE_SOURCE_DIR}/lib/libnanomqtt.so)
-  endif()
-
   add_custom_target(overwrite_for_mqtt_client
     COMMAND ${CMAKE_COMMAND} -E copy ${MQTT_CLIENT_HEADER} ${MOPTIONS_CUSTOM_MQTT_CLIENT_FILE}
-    DEPENDS ${MQTT_CLIENT_HEADER} ${NANOMQTT_DEPENDENCY}
+    DEPENDS ${MQTT_CLIENT_HEADER}
   )
   set(CM_BUILD_NANOMQTT ON  CACHE BOOL "Build MQTT Client" FORCE)
   if(ENABLE_WEBSOCKET_SUPPORT)
     set(CM_ENABLE_WEBSOCKET_CLIENT ON CACHE BOOL "Build with WebSocket support." FORCE)
   endif()
   add_subdirectory(projects/mqtt_client)
+  add_dependencies(overwrite_for_mqtt_client nanomqtt)
 endif()
 
 # MQTT unit tests
 if(ENABLE_MQTT_CLIENT AND ENABLE_MQTT_UNITTEST)
     add_subdirectory(projects/mqtt_testunit)
+endif()
+
+# These libraries link through files copied to lib/, so declare their target
+# ordering explicitly for clean parallel builds.
+function(add_dependencies_if_targets target)
+  if(TARGET ${target})
+    foreach(dependency IN LISTS ARGN)
+      if(TARGET ${dependency})
+        add_dependencies(${target} ${dependency})
+      endif()
+    endforeach()
+  endif()
+endfunction()
+
+# The platform/common libraries have circular file-based links; do not impose
+# an ordering edge between them.
+add_dependencies_if_targets(asn1 common)
+add_dependencies_if_targets(initialize platform common)
+add_dependencies_if_targets(nanocap asn1 common)
+if(TARGET cryptomw)
+  set(_nanocrypto_target cryptomw)
+else()
+  set(_nanocrypto_target nanocrypto)
+endif()
+add_dependencies_if_targets(${_nanocrypto_target} asn1 platform common)
+add_dependencies_if_targets(cryptointerface nanocap ${_nanocrypto_target} asn1 common)
+add_dependencies_if_targets(nanocert cryptointerface ${_nanocrypto_target} asn1 common initialize nanocap)
+add_dependencies_if_targets(nanossl nanocert cryptointerface ${_nanocrypto_target} asn1 common initialize nanocap platform)
+add_dependencies_if_targets(cert_enroll common asn1)
+if(WIN32)
+  add_dependencies_if_targets(cert_enroll ${_nanocrypto_target} cryptomw nanocert cryptointerface)
 endif()
 
 # Samples must be build after the project libraries

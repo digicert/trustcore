@@ -65,6 +65,7 @@ set "TAP_COMMON_ARG="
 set "COMMON_ARG="
 set "CVC_ARG="
 set "PQC_ARG= --disable-pqc"
+set "PQC_SIGNATURE_ARG="
 set "PQC_COMPOSITE_ARG="
 set "OQS_ARG="
 set "OQS_PATH="
@@ -398,6 +399,12 @@ if not "%EXPORT_ARG%"=="" (
   )
 )
 
+:: TrustEdge require_pqc enforces PQC key exchange only, not PQC signature algorithms
+if "%PQC_ARG%"==" --pqc" (
+  set PQC_SIGNATURE_ARG= --cmake-opt "-DCM_DISABLE_PQC_SIGNATURE_ALGORITHMS=ON"
+  echo Building with PQC key exchange enabled and PQC signature algorithm enforcement disabled
+)
+
 :: Build libraries
 if "%NO_REBUILD%"=="0" (
   echo Building common library...
@@ -512,14 +519,14 @@ if "%NO_REBUILD%"=="0" (
     echo Building nanossl library with TAP...
     pushd "%MSS_PROJECTS_DIR%\nanossl"
     call clean.bat
-    call build.bat %BUILD_OPTIONS% %EXPORT_ARG% %NANOSSL_BUILD_OPTIONS% %GCM_OPT% --ocsp nanossl --mauth %PQC_ARG% %PQC_COMPOSITE_ARG% %OQS_ARG% %PROXY_ARG%
+    call build.bat %BUILD_OPTIONS% %EXPORT_ARG% %NANOSSL_BUILD_OPTIONS% %GCM_OPT% --ocsp nanossl --mauth %PQC_ARG% %PQC_COMPOSITE_ARG% %OQS_ARG% %PROXY_ARG% %PQC_SIGNATURE_ARG%
     if errorlevel 1 goto :build_error
     popd
   ) else (
     echo Building nanossl library...
     pushd "%MSS_PROJECTS_DIR%\nanossl"
     call clean.bat
-    call build.bat %BUILD_OPTIONS% %EXPORT_ARG% %NANOSSL_BUILD_OPTIONS% %GCM_OPT% nanossl %PQC_ARG% %PQC_COMPOSITE_ARG% %OQS_ARG% %PROXY_ARG%
+    call build.bat %BUILD_OPTIONS% %EXPORT_ARG% %NANOSSL_BUILD_OPTIONS% %GCM_OPT% nanossl %PQC_ARG% %PQC_COMPOSITE_ARG% %OQS_ARG% %PROXY_ARG% %PQC_SIGNATURE_ARG%
     if errorlevel 1 goto :build_error
     popd
   )

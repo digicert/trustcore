@@ -407,6 +407,12 @@ On Linux:
 trustedge agent --configure --bootstrap-zip ./<guid>.zip
 ```
 
+On Linux, configure sets the copied bootstrap configuration, signature, CA
+certificate, credential certificate, and credential key files to `0640` (owner
+read/write, group read), including files that already exist at the destination.
+Use `--trustedge-user` and `--trustedge-group` to set the owner and group so the
+TrustEdge account can read them.
+
 On Windows:
 
 Run this command from a Command Prompt with Administrator privileges.

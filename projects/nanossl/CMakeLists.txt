@@ -34,6 +34,7 @@ option(CM_BUILD_OPENSSL_SHIM_LIB         "Enable OPENSSL_SHIM lib."        OFF)
 option(CM_ENABLE_DTLS                    "Enable DTLS."                    OFF)
 option(CM_ENABLE_EXPORT_ED               "Build Export Edition."           OFF)
 option(CM_DISABLE_PQC                    "Disbale Post Quantum Cryptography." OFF)
+option(CM_DISABLE_PQC_SIGNATURE_ALGORITHMS "Disable PQC signature algorithm enforcement." OFF)
 option(CM_ENABLE_PQC_COMPOSITE           "Enable PQC Composite." OFF)
 option(CM_ENABLE_TAP_REMOTE_TCP          "Enable tap remote tcp"           OFF)
 option(CM_ENABLE_SSL_SELF_SIGNED_CERT    "Enable self signed "             OFF)
@@ -269,6 +270,10 @@ if(NOT CM_DISABLE_PQC)
     add_definitions(" -D__ENABLE_DIGICERT_PQC__ ")
 endif()
 
+if(CM_DISABLE_PQC_SIGNATURE_ALGORITHMS)
+    add_definitions(" -D__DISABLE_DIGICERT_PQC_SIGNATURE_ALGORITHMS__ ")
+endif()
+
 if(CM_ENABLE_PQC_COMPOSITE)
     add_definitions(" -D__ENABLE_DIGICERT_PQC_COMPOSITE__ ")
 endif()
@@ -494,18 +499,27 @@ if(CM_BUILD_NANOSSL_LIB)
             set(CRYPTOINTERFACE_LIB  "${LIB_DIR}/cryptointerface.lib")
             set(NANOCERT_LIB         "${LIB_DIR}/nanocert.lib")
         else()
-            set(ASN1_LIB             "${LIB_DIR}/libasn1.so")
-            set(COMMON_LIB           "${LIB_DIR}/libcommon.so")
-            set(PLATFORM_LIB         "${LIB_DIR}/libplatform.so")
-            set(INITIALIZE_LIB       "${LIB_DIR}/libinitialize.so")
+            set(ASN1_LIB
+                "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}asn1${CMAKE_SHARED_LIBRARY_SUFFIX}")
+            set(COMMON_LIB
+                "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}common${CMAKE_SHARED_LIBRARY_SUFFIX}")
+            set(PLATFORM_LIB
+                "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}platform${CMAKE_SHARED_LIBRARY_SUFFIX}")
+            set(INITIALIZE_LIB
+                "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}initialize${CMAKE_SHARED_LIBRARY_SUFFIX}")
             if(CM_ENABLE_EXPORT_ED)
-                set(CRYPTO_MW_LIB        "${LIB_DIR}/libcryptomw.so")
+                set(CRYPTO_MW_LIB
+                    "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}cryptomw${CMAKE_SHARED_LIBRARY_SUFFIX}")
             else()
-                set(NANOCRYPTO_LIB       "${LIB_DIR}/libnanocrypto.so")
+                set(NANOCRYPTO_LIB
+                    "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}nanocrypto${CMAKE_SHARED_LIBRARY_SUFFIX}")
             endif()
-            set(NANOCAP_LIB          "${LIB_DIR}/libnanocap.so")
-            set(CRYPTOINTERFACE_LIB  "${LIB_DIR}/libcryptointerface.so")
-            set(NANOCERT_LIB         "${LIB_DIR}/libnanocert.so")
+            set(NANOCAP_LIB
+                "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}nanocap${CMAKE_SHARED_LIBRARY_SUFFIX}")
+            set(CRYPTOINTERFACE_LIB
+                "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}cryptointerface${CMAKE_SHARED_LIBRARY_SUFFIX}")
+            set(NANOCERT_LIB
+                "${LIB_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}nanocert${CMAKE_SHARED_LIBRARY_SUFFIX}")
         endif()
     endif()
 

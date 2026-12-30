@@ -422,6 +422,8 @@ exit:
 /* Default implementation for test log */
 #ifdef __ENABLE_DIGICERT_CRYPTO_KERNEL_MODULE_FIPS__
 __weak FIPS_debugPrint
+#elif defined(_MSC_VER)
+FIPS_debugPrint
 #else
 FIPS_debugPrint __attribute__((weak))
 #endif

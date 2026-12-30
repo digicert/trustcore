@@ -15,7 +15,7 @@ on:
 
 jobs:
   build-nanodtls-test:
-    runs-on: [digicert-medium]
+    runs-on: ${{ github.repository == 'digicert/trustcore-test' && 'digicert-medium' || 'ubuntu-22.04' }}
 
     steps:
       - name: Install Dependencies
@@ -242,3 +242,32 @@ jobs:
             echo ""
             echo "All builds passed."
           fi
+
+      - name: Get Slack User ID
+        if: always()
+        id: slack_map
+        env:
+          GITHUB_USER: ${{ github.actor }}
+          SLACK_USER_MAP: ${{ vars.SLACK_USER_MAP_JSON }}
+        run: |
+          SLACK_USER_ID=$(echo "$SLACK_USER_MAP" | jq -r --arg user "$GITHUB_USER" '.[$user] // ""')
+          echo "GitHub User: $GITHUB_USER"
+          echo "slack_user_id=$SLACK_USER_ID" >> $GITHUB_OUTPUT
+
+      - name: Send Slack notification (Failure)
+        if: always() && (failure() || cancelled())
+        env:
+          SLACK_USER_ID: ${{ steps.slack_map.outputs.slack_user_id }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          if [ -n "$SLACK_USER_ID" ]; then
+            MENTION="<@$SLACK_USER_ID>"
+          else
+            MENTION="${GITHUB_ACTOR}"
+          fi
+          if [ "$GITHUB_REF_NAME" = "main" ]; then
+            MESSAGE="Build NanoDTLS failed on branch \`${GITHUB_REF_NAME}\`\nRun: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          else
+            MESSAGE="Build NanoDTLS failed on branch \`${GITHUB_REF_NAME}\`\nTriggered by: ${MENTION}\nRun: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          fi
+          curl -X POST -H 'Content-type: application/json' --data "{\"text\": \"${MESSAGE}\"}" "$SLACK_WEBHOOK_URL"

@@ -122,6 +122,13 @@ MOC_EXTERN MSTATUS FIPS_registerDebugPrint(FIPS_debugPrint debugPrint)
 }
 
 #ifdef __ENABLE_DIGICERT_FIPS_EVENT_LOG_DEPTH__
+#ifdef __RTOS_WIN32__
+/* WIN32 RTOS_currentThreadId() returns sbyte4; widen it before converting to RTOS_THREAD. */
+#define FIPS_CURRENT_THREAD_ID() ((RTOS_THREAD)(uintptr_t)RTOS_currentThreadId())
+#else
+#define FIPS_CURRENT_THREAD_ID() RTOS_currentThreadId()
+#endif
+
 MOC_EXTERN MSTATUS FIPS_setEventLogMaxThreads(ubyte4 max)
 {
     MSTATUS status = ERR_UNSUPPORTED_SIZE;
@@ -495,7 +502,7 @@ MOC_EXTERN void FIPS_logAlgoEvent(enum FIPS_EventTypes eventType,
                 {
                     RTOS_mutexWait(sCurrRuntimeConfig.fipsMutexLock);
 
-                    RTOS_THREAD myT = RTOS_currentThreadId();
+                    RTOS_THREAD myT = FIPS_CURRENT_THREAD_ID();
                     idx_t = FIPS_selectDepthEntry(sCurrRuntimeConfig.fipsEventTID,
                                                   sCurrRuntimeConfig.fipsEventMaxThreads,
                                                   myT, TRUE);
@@ -532,7 +539,7 @@ MOC_EXTERN void FIPS_logAlgoEvent(enum FIPS_EventTypes eventType,
                 {
                     RTOS_mutexWait(sCurrRuntimeConfig.fipsMutexLock);
 
-                    RTOS_THREAD myT = RTOS_currentThreadId();
+                    RTOS_THREAD myT = FIPS_CURRENT_THREAD_ID();
                     idx_t = FIPS_selectDepthEntry(sCurrRuntimeConfig.fipsEventTID,
                                                   sCurrRuntimeConfig.fipsEventMaxThreads,
                                                   myT, FALSE);

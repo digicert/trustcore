@@ -76,6 +76,7 @@
 #include <pwd.h> /* getpwnam() */
 #include <grp.h> /* getgrnam() */
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #endif
 
@@ -1225,6 +1226,59 @@ exit:
     return status;
 }
 
+#if defined(__RTOS_LINUX__) && !defined(__RTOS_ZEPHYR__)
+static MSTATUS TRUSTEDGE_agentMainSetFilePermissions(
+    const sbyte *pPath,
+    byteBoolean setOwner,
+    uid_t uid,
+    gid_t gid)
+{
+    MSTATUS status = OK;
+    int fd = -1;
+
+    fd = open((const char *) pPath, O_RDONLY | O_NOFOLLOW);
+    if (-1 == fd)
+    {
+        fd = open((const char *) pPath, O_WRONLY | O_NOFOLLOW);
+    }
+    if (-1 == fd)
+    {
+        status = ERR_FILE_OPEN_FAILED;
+        DB_PRINT(
+            "ERROR: open failed for %s with status = %s (%d)\n",
+            pPath, MERROR_lookUpErrorCode(status), status);
+        goto exit;
+    }
+
+    if ((TRUE == setOwner) && (-1 == fchown(fd, uid, gid)))
+    {
+        status = ERR_FILE_WRITE_FAILED;
+        DB_PRINT(
+            "ERROR: fchown failed for %s with status = %s (%d)\n",
+            pPath, MERROR_lookUpErrorCode(status), status);
+        goto exit;
+    }
+
+    /* Group read is required so the --trustedge-group account can load the file */
+    if (-1 == fchmod(fd, S_IRUSR | S_IWUSR | S_IRGRP))
+    {
+        status = ERR_FILE_WRITE_FAILED;
+        DB_PRINT(
+            "ERROR: fchmod failed for %s with status = %s (%d)\n",
+            pPath, MERROR_lookUpErrorCode(status), status);
+        goto exit;
+    }
+
+exit:
+    if (-1 != fd)
+    {
+        close(fd);
+    }
+
+    return status;
+}
+#endif /* __RTOS_LINUX__ */
+
 static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeAgentMainCtx *pMainCtx)
 {
     MSTATUS status = OK, tmpStatus = OK;
@@ -1255,7 +1309,7 @@ static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeA
     struct group *pGrpEnt;
     uid_t uid;
     gid_t gid;
-    int chownFd = -1;
+    byteBoolean setOwner = FALSE;
 #endif
 
     DB_PRINT("Running agent in configuration mode...\n");
@@ -1300,6 +1354,11 @@ static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeA
     else
     {
         gid = getgid();
+    }
+
+    if ((NULL != pMainCtx->pUser) || (NULL != pMainCtx->pGroup))
+    {
+        setOwner = TRUE;
     }
 #endif /* __RTOS_LINUX__ */
 
@@ -1794,24 +1853,10 @@ static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeA
                         }
                     }
 #if defined(__RTOS_LINUX__) && !defined(__RTOS_ZEPHYR__)
-                    if ((NULL != pMainCtx->pUser) || (NULL != pMainCtx->pGroup))
+                    status = TRUSTEDGE_agentMainSetFilePermissions(pTmpPath, setOwner, uid, gid);
+                    if (OK != status)
                     {
-                        chownFd = open((const char *) pTmpPath, O_RDONLY | O_NOFOLLOW);
-                        if (-1 == chownFd) {
-                            status = ERR_FILE_WRITE_FAILED;
-                            DB_PRINT(
-                                "ERROR: fchown open failed\n");
-                            goto exit;
-                        }
-                        if (-1 == fchown(chownFd, uid, gid)) {
-                            status = ERR_FILE_WRITE_FAILED;
-                            DB_PRINT(
-                                "ERROR: fchown failed with status = %s (%d)\n",
-                                MERROR_lookUpErrorCode(status), status);
-                            goto exit;
-                        }
-                        close(chownFd);
-                        chownFd = -1;
+                        goto exit;
                     }
 #endif /* __RTOS_LINUX__ */
                 }
@@ -1879,24 +1924,10 @@ static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeA
             }
         }
 #if defined(__RTOS_LINUX__) && !defined(__RTOS_ZEPHYR__)
-        if ((NULL != pMainCtx->pUser) || (NULL != pMainCtx->pGroup))
+        status = TRUSTEDGE_agentMainSetFilePermissions(pPath, setOwner, uid, gid);
+        if (OK != status)
         {
-            chownFd = open((const char *) pPath, O_RDONLY | O_NOFOLLOW);
-            if (-1 == chownFd) {
-                status = ERR_FILE_WRITE_FAILED;
-                DB_PRINT(
-                    "ERROR: fchown open failed\n");
-                goto exit;
-            }
-            if (-1 == fchown(chownFd, uid, gid)) {
-                status = ERR_FILE_WRITE_FAILED;
-                DB_PRINT(
-                    "ERROR: fchown failed with status = %s (%d)\n",
-                    MERROR_lookUpErrorCode(status), status);
-                goto exit;
-            }
-            close(chownFd);
-            chownFd = -1;
+            goto exit;
         }
 #endif /* __RTOS_LINUX__ */
     }
@@ -1946,24 +1977,10 @@ static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeA
                 }
             }
 #if defined(__RTOS_LINUX__) && !defined(__RTOS_ZEPHYR__)
-            if ((NULL != pMainCtx->pUser) || (NULL != pMainCtx->pGroup))
+            status = TRUSTEDGE_agentMainSetFilePermissions(pPath, setOwner, uid, gid);
+            if (OK != status)
             {
-                chownFd = open((const char *) pPath, O_RDONLY | O_NOFOLLOW);
-                if (-1 == chownFd) {
-                    status = ERR_FILE_WRITE_FAILED;
-                    DB_PRINT(
-                        "ERROR: fchown open failed\n");
-                    goto exit;
-                }
-                if (-1 == fchown(chownFd, uid, gid)) {
-                    status = ERR_FILE_WRITE_FAILED;
-                    DB_PRINT(
-                        "ERROR: fchown failed with status = %s (%d)\n",
-                        MERROR_lookUpErrorCode(status), status);
-                    goto exit;
-                }
-                close(chownFd);
-                chownFd = -1;
+                goto exit;
             }
 #endif /* __RTOS_LINUX__ */
         }
@@ -2019,24 +2036,10 @@ static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeA
             }
         }
 #if defined(__RTOS_LINUX__) && !defined(__RTOS_ZEPHYR__)
-        if ((NULL != pMainCtx->pUser) || (NULL != pMainCtx->pGroup))
+        status = TRUSTEDGE_agentMainSetFilePermissions(pPath, setOwner, uid, gid);
+        if (OK != status)
         {
-            chownFd = open((const char *) pPath, O_RDONLY | O_NOFOLLOW);
-            if (-1 == chownFd) {
-                status = ERR_FILE_WRITE_FAILED;
-                DB_PRINT(
-                    "ERROR: fchown open failed\n");
-                goto exit;
-            }
-            if (-1 == fchown(chownFd, uid, gid)) {
-                status = ERR_FILE_WRITE_FAILED;
-                DB_PRINT(
-                    "ERROR: fchown failed with status = %s (%d)\n",
-                    MERROR_lookUpErrorCode(status), status);
-                goto exit;
-            }
-            close(chownFd);
-            chownFd = -1;
+            goto exit;
         }
 #endif /* __RTOS_LINUX__ */
     }
@@ -2091,24 +2094,10 @@ static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeA
             }
         }
 #if defined(__RTOS_LINUX__) && !defined(__RTOS_ZEPHYR__)
-        if ((NULL != pMainCtx->pUser) || (NULL != pMainCtx->pGroup))
+        status = TRUSTEDGE_agentMainSetFilePermissions(pPath, setOwner, uid, gid);
+        if (OK != status)
         {
-            chownFd = open((const char *) pPath, O_RDONLY | O_NOFOLLOW);
-            if (-1 == chownFd) {
-                status = ERR_FILE_WRITE_FAILED;
-                DB_PRINT(
-                    "ERROR: fchown open failed\n");
-                goto exit;
-            }
-            if (-1 == fchown(chownFd, uid, gid)) {
-                status = ERR_FILE_WRITE_FAILED;
-                DB_PRINT(
-                    "ERROR: fchown failed with status = %s (%d)\n",
-                    MERROR_lookUpErrorCode(status), status);
-                goto exit;
-            }
-            close(chownFd);
-            chownFd = -1;
+            goto exit;
         }
 #endif /* __RTOS_LINUX__ */
     }
@@ -2116,10 +2105,6 @@ static MSTATUS TRUSTEDGE_agentMainConfigure(TrustEdgeConfig *pConfig, TrustEdgeA
     DB_PRINT("Configuration completed successfully\n");
 
 exit:
-#if defined(__RTOS_LINUX__) && !defined(__RTOS_ZEPHYR__)
-    if (chownFd >= 0)
-        close(chownFd);
-#endif
     if (NULL != pPath)
     {
         DIGI_FREE((void **) &pPath);

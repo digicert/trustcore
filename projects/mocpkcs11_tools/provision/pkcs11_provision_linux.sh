@@ -25,7 +25,7 @@ VERBOSE=0
 # DRY_RUN: Set to 1 to just show commands to be executed, but do not execute
 DRY_RUN=0
 TMP_DIR=/tmp
-TPCONF_PATH="/etc/mocana/tpconf.json"
+TPCONF_PATH="/etc/digicert/tpconf.json"
 
 function parse_json()
 {
@@ -41,7 +41,7 @@ function parse_json()
     done <<< "$JSON_CONTENT"
 }
 
-TP_ROOT_DIR=/opt/trustpoint
+TP_ROOT_DIR=/etc/digicert
 if [ -f "$TPCONF_PATH" ]; then
     JSON=$(cat $TPCONF_PATH)
     TP_ROOT_DIR=$(parse_json "root_dir")
@@ -49,7 +49,7 @@ fi
 TP_BIN_DIR=${TP_ROOT_DIR}/bin
 TP_LIB_DIR=${TP_ROOT_DIR}/lib
 TAP_ENV_FILE=${TP_ROOT_DIR}/conf/tap/env.sh
-SEC_CONF_DIR=${SECURE_DIR:-/etc/mocana}
+SEC_CONF_DIR=${SECURE_DIR:-/etc/digicert}
 PKCS11_PROV_CONF_SAMPLE=${TP_ROOT_DIR}/conf/tap/pkcs11/pkcs11_prov.conf
 PKCS11_PROV_CONF=
 PKCS11_SMP_CONF_FILE=pkcs11_smp.conf
@@ -184,7 +184,7 @@ function add_to_tap_env()
         info_msg "Creating ${TAP_ENV_FILE}"
         cmd="> ${TAP_ENV_FILE}"
         execute_cmd "${cmd}"
-        cmd="chown trustpoint:trustpoint ${TAP_ENV_FILE}"
+        cmd="chown trustedge:trustedge ${TAP_ENV_FILE}"
         execute_cmd "${cmd}"
     fi
     cmd="echo \"# PKCS11 Module ${NEXT_MODULE_NUM} Env\" >> ${TAP_ENV_FILE}"
@@ -269,12 +269,12 @@ fi
 info_msg "Checking TrustEdge Clients installation"
 [ -d ${TP_ROOT_DIR} ] || quit "TrustEdge Clients not found in ${TP_ROOT_DIR}"
 
-dbg_msg "Verifying that 'trustpoint' user and group exist"
-if ! id "trustpoint" >/dev/null 2>&1; then
-    quit 'User "trustpoint" does not exist'
+dbg_msg "Verifying that 'trustedge' user and group exist"
+if ! id "trustedge" >/dev/null 2>&1; then
+    quit 'User "trustedge" does not exist'
 fi
 if [ -f /usr/bin/getent ]; then
-    /usr/bin/getent group trustpoint || quit 'Group "trustpoint" does not exist'
+    /usr/bin/getent group trustedge || quit 'Group "trustedge" does not exist'
 fi
 
 dbg_msg "Creating and setting permissions on ${SEC_CONF_DIR}"
@@ -283,7 +283,7 @@ if [ ! -d "${SEC_CONF_DIR}" ]; then
     execute_cmd "${cmd}"
 fi
 
-cmd="chown -R trustpoint:trustpoint ${SEC_CONF_DIR}"
+cmd="chown -R trustedge:trustedge ${SEC_CONF_DIR}"
 execute_cmd "${cmd}"
 
 if [ -d "${TP_LIB_DIR}" ]; then
@@ -294,16 +294,9 @@ if [ -d "${TP_LIB_DIR}" ]; then
     }
 fi
 
-# Copy PKCS11 library to the lib directory
-if [ ! -z "${MODULE_LIB_PATH}" ]; then
-    if [ ! -f "${MODULE_LIB_PATH}" ]; then
-        quit "Unable to PKCS11 library ${MODULE_LIB_PATH}"
-    fi
-    cmd="cp ${MODULE_LIB_PATH} ${TP_LIB_DIR}"
-    execute_cmd "${cmd}"
-    MODULE_LIB_PATH=${TP_LIB_DIR}/${MODULE_LIB_PATH##*/}
-    cmd="chown -R trustpoint:trustpoint ${MODULE_LIB_PATH}"
-    execute_cmd "${cmd}"
+# The PKCS11 library is used in place and not copied; its path is stored as modulelibpath
+if [ ! -f "${MODULE_LIB_PATH}" ]; then
+    quit "Unable to find PKCS11 library ${MODULE_LIB_PATH}"
 fi
 
 info_msg "Retrieving slot description"
@@ -354,7 +347,7 @@ if [ ! -f "${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}" ]; then
 
     cmd="> ${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}"
     execute_cmd "${cmd}"
-    cmd="echo \"providerType=13\" >> ${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}"
+    cmd="echo \"providertype=13\" >> ${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}"
     execute_cmd "${cmd}"
     cmd="echo \"[module]\" >> ${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}"
     execute_cmd "${cmd}"
@@ -397,9 +390,9 @@ else
     execute_cmd "${cmd}"
 fi
 
-cmd="chown trustpoint:trustpoint ${SEC_CONF_DIR}/${CRED_FILE} ${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}"
+cmd="chown trustedge:trustedge ${SEC_CONF_DIR}/${CRED_FILE} ${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}"
 execute_cmd "${cmd}"
-cmd="chmod g+rw ${SEC_CONF_DIR}/${CRED_FILE} ${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}"
+cmd="chmod 640 ${SEC_CONF_DIR}/${CRED_FILE} ${SEC_CONF_DIR}/${PKCS11_SMP_CONF_FILE}"
 execute_cmd "${cmd}"
 
 # Store environment variables
