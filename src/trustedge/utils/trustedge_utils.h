@@ -305,6 +305,13 @@ MOC_EXTERN MSTATUS TRUSTEDGE_utilsWriteSMPBlob(
     AsymmetricKey *pKey,
     KeyFormat formats);
 
+#ifdef __ENABLE_DIGICERT_ID_CALLBACK__
+/* Register missing file-backed sample callbacks before concurrent crypto operations.
+ * IDs are trusted file paths without a terminating NUL; keys are stored unencrypted.
+ */
+MOC_EXTERN void TRUSTEDGE_utilsInitIdCallbacks(void);
+#endif
+
 MOC_EXTERN MSTATUS TRUSTEDGE_utilsWriteKeyAndCert(
     TrustEdgeConfig *pConfig,
     sbyte *pBaseName,

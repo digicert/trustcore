@@ -16,6 +16,7 @@
  */
 
 #include <unistd.h>
+#include <stdlib.h>
 #include "../utils/trustedge_utils.h"
 #include "../agent/trustedge_agent_persist.h"
 #include "../agent/trustedge_agent_unittest.h"
@@ -25,6 +26,166 @@
 #include "../../common/mocana.h"
 
 #include "../../../unit_tests/unittest.h"
+
+#ifdef __ENABLE_DIGICERT_ID_CALLBACK__
+static int testSerializeId(
+    ubyte *pId, ubyte4 idLen, ubyte *pKey, ubyte4 keyLen,
+    ubyte *pOutId, ubyte4 *pOutIdLen)
+{
+    (void) pId;
+    (void) idLen;
+    (void) pKey;
+    (void) keyLen;
+    (void) pOutId;
+    (void) pOutIdLen;
+    return ERR_NOT_IMPLEMENTED;
+}
+
+static int testDeserializeId(
+    ubyte *pId, ubyte4 idLen, ubyte *pKey, ubyte4 *pKeyLen)
+{
+    (void) pId;
+    (void) idLen;
+    (void) pKey;
+    (void) pKeyLen;
+    return ERR_NOT_IMPLEMENTED;
+}
+
+static int trustedge_utils_unittest_id_callbacks(void)
+{
+    int retVal = 0;
+    MSTATUS status;
+    IdSerializationCallback oldSerialize = CRYPTO_getIdSerializationCallback();
+    IdDeserializationCallback oldDeserialize = CRYPTO_getIdDeserializationCallback();
+    IdSerializationCallback serialize;
+    IdDeserializationCallback deserialize;
+    AsymmetricKey key = {0};
+    AsymmetricKey recovered = {0};
+    TrustEdgeConfig config = {0};
+    ubyte *pKeyData = NULL;
+    ubyte4 keyLen = 0, outLen = 0;
+    ubyte *pPem = NULL;
+    ubyte4 pemLen = 0;
+    ubyte input[] = {1, 2, 3}, output[sizeof(input)] = {0};
+    ubyte outId[256] = {0};
+    ubyte invalidId[] = {'a', 0, 'b'};
+    sbyte *pId = NULL, *pPemPath = NULL, *pMissingId = NULL;
+    char directory[] = "/tmp/trustedge-id-XXXXXX";
+    char *pDirectory = NULL;
+    sbyte4 cmp = 0;
+
+    CRYPTO_setIdSerializationCallback(NULL);
+    CRYPTO_setIdDeserializationCallback(NULL);
+    TRUSTEDGE_utilsInitIdCallbacks();
+    serialize = CRYPTO_getIdSerializationCallback();
+    deserialize = CRYPTO_getIdDeserializationCallback();
+    retVal += UNITTEST_TRUE(0, NULL != serialize && NULL != deserialize);
+    UNITTEST_GOTO(NULL == serialize || NULL == deserialize, retVal, exit)
+
+    pDirectory = mkdtemp(directory);
+    UNITTEST_GOTO(NULL == pDirectory, retVal, exit)
+    config.pKeystoreKeysDir = (sbyte *) pDirectory;
+    status = COMMON_UTILS_addPathComponent(config.pKeystoreKeysDir, "test.der", &pId);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = COMMON_UTILS_addPathComponent(config.pKeystoreKeysDir, "test.pem", &pPemPath);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = COMMON_UTILS_addPathComponent(config.pKeystoreKeysDir, "missing/test.der", &pMissingId);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+
+    retVal += UNITTEST_INT(0, serialize(NULL, 0, input, sizeof(input), NULL, &outLen), ERR_NULL_POINTER);
+    retVal += UNITTEST_INT(0, serialize(invalidId, sizeof(invalidId), input, sizeof(input), NULL, &outLen), ERR_INVALID_INPUT);
+    retVal += UNITTEST_INT(0, deserialize((ubyte *) "../test.der", 11, NULL, &outLen), ERR_FILE_INSECURE_PATH);
+    outLen = sizeof(outId);
+    outId[0] = 0xab;
+    retVal += UNITTEST_TRUE(0, OK != serialize((ubyte *) pMissingId, DIGI_STRLEN(pMissingId),
+        input, sizeof(input), outId, &outLen));
+    retVal += UNITTEST_INT(0, outId[0], 0xab);
+
+    status = serialize((ubyte *) pId, DIGI_STRLEN(pId), input, sizeof(input), NULL, &outLen);
+    retVal += UNITTEST_INT(0, status, ERR_BUFFER_TOO_SMALL);
+    retVal += UNITTEST_INT(0, outLen, DIGI_STRLEN(pId));
+    retVal += UNITTEST_TRUE(0, FALSE == FMGMT_pathExists(pId, NULL));
+    outLen = 1;
+    status = serialize((ubyte *) pId, DIGI_STRLEN(pId), input, sizeof(input), outId, &outLen);
+    retVal += UNITTEST_INT(0, status, ERR_BUFFER_TOO_SMALL);
+    retVal += UNITTEST_TRUE(0, FALSE == FMGMT_pathExists(pId, NULL));
+    outLen = sizeof(outId);
+    status = serialize((ubyte *) pId, DIGI_STRLEN(pId), input, sizeof(input), outId, &outLen);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    retVal += UNITTEST_INT(0, outLen, DIGI_STRLEN(pId));
+    status = DIGI_MEMCMP(pId, outId, outLen, &cmp);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    retVal += UNITTEST_INT(0, cmp, 0);
+
+    outLen = 0;
+    status = deserialize((ubyte *) pId, DIGI_STRLEN(pId), NULL, &outLen);
+    retVal += UNITTEST_INT(0, status, ERR_BUFFER_TOO_SMALL);
+    retVal += UNITTEST_INT(0, outLen, sizeof(input));
+    outLen = 1;
+    status = deserialize((ubyte *) pId, DIGI_STRLEN(pId), output, &outLen);
+    retVal += UNITTEST_INT(0, status, ERR_BUFFER_TOO_SMALL);
+    retVal += UNITTEST_INT(0, outLen, sizeof(input));
+    outLen = sizeof(output);
+    status = deserialize((ubyte *) pId, DIGI_STRLEN(pId), output, &outLen);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = DIGI_MEMCMP(input, output, sizeof(input), &cmp);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    retVal += UNITTEST_INT(0, cmp, 0);
+
+    status = DIGICERT_readFile("./src/crypto/test/testRsaJsonKey.pem", &pKeyData, &keyLen);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = CRYPTO_initAsymmetricKey(&key);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = CRYPTO_initAsymmetricKey(&recovered);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = CRYPTO_deserializeAsymKey(pKeyData, keyLen, NULL, &key);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = TRUSTEDGE_utilsWriteKeyAndCert(&config, "test", &key, NULL, 0
+#ifdef __ENABLE_DIGICERT_TAP__
+        , NULL
+#endif
+        );
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = DIGICERT_readFile((const char *) pPemPath, &pPem, &pemLen);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    status = CRYPTO_deserializeAsymKey(pPem, pemLen, NULL, &recovered);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    retVal += UNITTEST_STATUS(0, CRYPTO_matchPublicKey(&key, &recovered));
+    status = FMGMT_remove(pId, FALSE);
+    UNITTEST_STATUS_GOTO(0, status, retVal, exit)
+    retVal += UNITTEST_TRUE(0, OK != deserialize((ubyte *) pId, DIGI_STRLEN(pId), NULL, &outLen));
+
+exit:
+    CRYPTO_setIdSerializationCallback(testSerializeId);
+    CRYPTO_setIdDeserializationCallback(NULL);
+    TRUSTEDGE_utilsInitIdCallbacks();
+    retVal += UNITTEST_TRUE(0, CRYPTO_getIdSerializationCallback() == testSerializeId);
+    retVal += UNITTEST_TRUE(0, CRYPTO_getIdDeserializationCallback() == deserialize);
+    CRYPTO_setIdSerializationCallback(NULL);
+    CRYPTO_setIdDeserializationCallback(testDeserializeId);
+    TRUSTEDGE_utilsInitIdCallbacks();
+    retVal += UNITTEST_TRUE(0, CRYPTO_getIdSerializationCallback() == serialize);
+    retVal += UNITTEST_TRUE(0, CRYPTO_getIdDeserializationCallback() == testDeserializeId);
+    CRYPTO_setIdSerializationCallback(oldSerialize);
+    CRYPTO_setIdDeserializationCallback(oldDeserialize);
+    CRYPTO_uninitAsymmetricKey(&key, NULL);
+    CRYPTO_uninitAsymmetricKey(&recovered, NULL);
+    if (NULL != pId && TRUE == FMGMT_pathExists(pId, NULL))
+        retVal += UNITTEST_STATUS(0, FMGMT_remove(pId, FALSE));
+    if (NULL != pPemPath && TRUE == FMGMT_pathExists(pPemPath, NULL))
+        retVal += UNITTEST_STATUS(0, FMGMT_remove(pPemPath, FALSE));
+    if (NULL != pDirectory)
+        retVal += UNITTEST_STATUS(0, FMGMT_remove((sbyte *) pDirectory, FALSE));
+    DIGI_FREE((void **) &pId);
+    DIGI_FREE((void **) &pPemPath);
+    DIGI_FREE((void **) &pMissingId);
+    if (NULL != pKeyData)
+        DIGI_MEMSET_FREE(&pKeyData, keyLen);
+    if (NULL != pPem)
+        DIGI_MEMSET_FREE(&pPem, pemLen);
+    return retVal;
+}
+#endif
 
 int trustedge_agent_unittest_parse_config()
 {
@@ -738,6 +899,9 @@ int main()
 
     putenv(defaultConfigEnv);
 
+#ifdef __ENABLE_DIGICERT_ID_CALLBACK__
+    retVal += trustedge_utils_unittest_id_callbacks();
+#endif
     retVal += trustedge_utils_unittest_valid_window_test();
     retVal += trustedge_agent_unittest_parse_config();
     retVal += trustedge_agent_unittest_websocket_config();

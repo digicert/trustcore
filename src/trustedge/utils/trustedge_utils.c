@@ -1852,6 +1852,134 @@ exit:
     return status;
 }
 
+#ifdef __ENABLE_DIGICERT_ID_CALLBACK__
+static MSTATUS TRUSTEDGE_utilsIdFilePath(
+    ubyte *pId, ubyte4 idLen, sbyte **ppPath)
+{
+    MSTATUS status;
+    ubyte4 i, start = 0;
+
+    if (NULL == pId || NULL == ppPath)
+        return ERR_NULL_POINTER;
+    if (0 == idLen || (ubyte4) -1 == idLen)
+        return ERR_INVALID_INPUT;
+
+    for (i = 0; i <= idLen; ++i)
+    {
+        if (i < idLen && 0 == pId[i])
+            return ERR_INVALID_INPUT;
+        if (i == idLen || '/' == pId[i] || '\\' == pId[i])
+        {
+            if (2 == i - start && '.' == pId[start] && '.' == pId[start + 1])
+                return ERR_FILE_INSECURE_PATH;
+            start = i + 1;
+        }
+    }
+
+    status = DIGI_MALLOC_MEMCPY((void **) ppPath, idLen + 1, pId, idLen);
+    if (OK == status)
+        (*ppPath)[idLen] = '\0';
+    return status;
+}
+
+static int TRUSTEDGE_utilsDummySerializeId(
+    ubyte *pInId, ubyte4 inIdLen, ubyte *pKeyBuffer, ubyte4 keyBufferLen,
+    ubyte *pOutId, ubyte4 *pOutIdLen)
+{
+    MSTATUS status = ERR_NULL_POINTER;
+    sbyte *pPath = NULL;
+
+    if (NULL == pOutIdLen || NULL == pKeyBuffer)
+        goto exit;
+    if (0 == keyBufferLen)
+    {
+        status = ERR_INVALID_INPUT;
+        goto exit;
+    }
+
+    MSG_LOG_print(MSG_LOG_VERBOSE, "Serialize function received InID %s \n",(const char *) pInId);
+
+    status = TRUSTEDGE_utilsIdFilePath(pInId, inIdLen, &pPath);
+    if (OK != status)
+        goto exit;
+
+    if (NULL == pOutId || *pOutIdLen < inIdLen)
+    {
+        *pOutIdLen = inIdLen;
+        status = ERR_BUFFER_TOO_SMALL;
+        goto exit;
+    }
+
+    MSG_LOG_print(MSG_LOG_VERBOSE, "Saving ID-backed key file to %s \n", (const char*) pPath);
+    status = DIGICERT_writeFile((const char *) pPath, pKeyBuffer, keyBufferLen);
+    if (OK != status)
+        goto exit;
+    status = DIGI_MEMCPY(pOutId, pInId, inIdLen);
+    if (OK == status)
+        *pOutIdLen = inIdLen;
+
+exit:
+    if (OK != status && ERR_BUFFER_TOO_SMALL != status)
+        MSG_LOG_print(MSG_LOG_ERROR, "%s status: %d = %s\n",
+            __func__, status, MERROR_lookUpErrorCode(status));
+    DIGI_FREE((void **) &pPath);
+    return status;
+}
+
+static int TRUSTEDGE_utilsDummyDeserializeId(
+    ubyte *pId, ubyte4 idLen, ubyte *pKeyBufferOut, ubyte4 *pKeyBufferOutLen)
+{
+    MSTATUS status = ERR_NULL_POINTER;
+    sbyte *pPath = NULL;
+    ubyte *pKeyData = NULL;
+    ubyte4 keyLen = 0;
+
+    if (NULL == pKeyBufferOutLen)
+        goto exit;
+
+    status = TRUSTEDGE_utilsIdFilePath(pId, idLen, &pPath);
+    if (OK != status)
+        goto exit;
+
+    MSG_LOG_print(MSG_LOG_VERBOSE, "Loading ID-backed key file from %s\n", pPath);
+
+    status = DIGICERT_readFile((const char *) pPath, &pKeyData, &keyLen);
+    if (OK != status)
+        goto exit;
+    if (0 == keyLen)
+    {
+        status = ERR_INVALID_INPUT;
+        goto exit;
+    }
+    if (NULL == pKeyBufferOut || *pKeyBufferOutLen < keyLen)
+    {
+        *pKeyBufferOutLen = keyLen;
+        status = ERR_BUFFER_TOO_SMALL;
+        goto exit;
+    }
+    status = DIGI_MEMCPY(pKeyBufferOut, pKeyData, keyLen);
+    if (OK == status)
+        *pKeyBufferOutLen = keyLen;
+
+exit:
+    if (OK != status && ERR_BUFFER_TOO_SMALL != status)
+        MSG_LOG_print(MSG_LOG_ERROR, "%s status: %d = %s\n",
+            __func__, status, MERROR_lookUpErrorCode(status));
+    if (NULL != pKeyData)
+        DIGI_MEMSET_FREE(&pKeyData, keyLen);
+    DIGI_FREE((void **) &pPath);
+    return status;
+}
+
+extern void TRUSTEDGE_utilsInitIdCallbacks(void)
+{
+    if (NULL == CRYPTO_getIdSerializationCallback())
+        CRYPTO_setIdSerializationCallback(TRUSTEDGE_utilsDummySerializeId);
+    if (NULL == CRYPTO_getIdDeserializationCallback())
+        CRYPTO_setIdDeserializationCallback(TRUSTEDGE_utilsDummyDeserializeId);
+}
+#endif
+
 extern MSTATUS TRUSTEDGE_utilsWriteKeyAndCert(
     TrustEdgeConfig *pConfig,
     sbyte *pBaseName,
@@ -1867,6 +1995,9 @@ extern MSTATUS TRUSTEDGE_utilsWriteKeyAndCert(
     ubyte *pOutCert = NULL, *pOutKey = NULL;
     ubyte4 outCertLen = 0, outKeyLen = 0;
     sbyte *pFileName = NULL, *pOutFile = NULL, *pOldFile = NULL;
+#ifdef __ENABLE_DIGICERT_ID_CALLBACK__
+    sbyte *pKeyId = NULL;
+#endif
 
 #if defined(__ENABLE_DIGICERT_TAP__) && !defined(__ENABLE_DIGICERT_TEE__) && !defined(__ENABLE_DIGICERT_SMP_NANOROOT__)
     (void) pTapAttributes;
@@ -1888,6 +2019,36 @@ extern MSTATUS TRUSTEDGE_utilsWriteKeyAndCert(
 
     if (NULL != pKey)
     {
+#ifdef __ENABLE_DIGICERT_ID_CALLBACK__
+        /* The registered callback owns storage; only its identifier is written. */
+        if (NULL == pConfig || NULL == pConfig->pKeystoreKeysDir || NULL == pBaseName)
+        {
+            status = ERR_NULL_POINTER;
+        }
+        else
+        {
+            status = COMMON_UTILS_addPathExtension(pBaseName, TRUSTEDGE_SUFFIX_DER, &pFileName);
+            if (OK == status)
+                status = COMMON_UTILS_addPathComponent(pConfig->pKeystoreKeysDir, pFileName, &pKeyId);
+        }
+        if (OK != status)
+        {
+            MSG_LOG_print(MSG_LOG_ERROR, "%s line %d status: %d = %s\n",
+                __func__, __LINE__, status, MERROR_lookUpErrorCode(status));
+            goto exit;
+        }
+	status = CRYPTO_serializeAsymKeyToStorage( pKey,
+            privateKeyPem, (ubyte *) pKeyId, DIGI_STRLEN(pKeyId), 0, FALSE, &pOutKey, &outKeyLen);
+        DIGI_FREE((void **) &pFileName);
+        if (OK != status)
+        {
+            MSG_LOG_print(MSG_LOG_ERROR, "%s line %d status: %d = %s\n",
+                __func__, __LINE__, status, MERROR_lookUpErrorCode(status));
+            goto exit;
+        }
+
+
+#else
 #ifdef __ENABLE_DIGICERT_TEE__
         if (NULL != pTapAttributes && TAP_PROVIDER_TEE == pTapAttributes->provider)
         {
@@ -1901,7 +2062,7 @@ extern MSTATUS TRUSTEDGE_utilsWriteKeyAndCert(
                 goto exit;
             }
             status = CRYPTO_serializeAsymKeyToStorage( pKey,
-                privateKeyPem, pTapAttributes->pKeyHandle->pBuffer, pTapAttributes->pKeyHandle->bufferLen, TEE_SECURE_STORAGE,
+                privateKeyPem, pTapAttributes->pKeyHandle->pBuffer, pTapAttributes->pKeyHandle->bufferLen, TEE_SECURE_STORAGE, TRUE,
                 &pOutKey, &outKeyLen);
             if (OK != status)
             {
@@ -1967,6 +2128,7 @@ extern MSTATUS TRUSTEDGE_utilsWriteKeyAndCert(
                 goto exit;
             }
         }
+#endif /* else leg of __ENABLE_DIGICERT_ID_CALLBACK__ */
     }
 
     status = COMMON_UTILS_addPathExtension(pBaseName, TRUSTEDGE_SUFFIX_PEM, &pFileName);
@@ -2060,7 +2222,9 @@ extern MSTATUS TRUSTEDGE_utilsWriteKeyAndCert(
                 MERROR_lookUpErrorCode(status));
             goto exit;
         }
+
     }
+
 
 exit:
 
@@ -2069,6 +2233,9 @@ exit:
     DIGI_FREE((void **) &pOutKey);
     DIGI_FREE((void **) &pFileName);
     DIGI_FREE((void **) &pOutFile);
+#ifdef __ENABLE_DIGICERT_ID_CALLBACK__
+    DIGI_FREE((void **) &pKeyId);
+#endif
 
     return status;
 }
